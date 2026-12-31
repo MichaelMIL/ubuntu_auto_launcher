@@ -363,9 +363,10 @@ def cmd_web(args: argparse.Namespace) -> None:
         if new_password:
             print(f"\nPassword: {new_password}")
             print("It is not shown again. Change it with: autolaunch web password")
-        print("\nJobs can be " + ("added, edited and removed" if cfg["allow_edit"]
-              else "started, stopped and updated, but not added or edited") + " from the panel"
-              + ("." if cfg["allow_edit"] else " (allow with --allow-edit)."))
+        print("\nJobs can be " + ("added, edited and removed, and settings changed,"
+              if cfg["allow_edit"] else "started, stopped and updated, but not added or edited")
+              + " from the panel" + (" (restrict with --no-allow-edit)." if cfg["allow_edit"]
+                                     else " (allow with --allow-edit)."))
         print(f"If a firewall is active: sudo ufw allow {cfg['port']}/tcp")
         if warning:
             print(f"WARNING: {warning}", file=sys.stderr)
@@ -407,7 +408,8 @@ def cmd_web(args: argparse.Namespace) -> None:
     print(f"Starts on boot:                 {'yes' if on_boot else 'no (autolaunch web enable --boot)'}")
     if on_boot and core.linger_enabled() is False:
         print(f"  ...but only after you log in. Fix: {core.linger_fix_command()}")
-    print(f"Add/edit/remove from the panel: {'allowed' if cfg['allow_edit'] else 'not allowed'}")
+    print(f"Add/edit/remove from the panel: "
+          + ("allowed" if cfg["allow_edit"] else "not allowed (autolaunch web enable --allow-edit)"))
     print(f"Only local-network devices:     {'yes' if cfg['lan_only'] else 'no'}")
     _print_urls(cfg)
 
@@ -528,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--port", type=int, help="TCP port (default 8765)")
     web.add_argument("--bind", metavar="ADDR", help="address to listen on (default 0.0.0.0 = all)")
     web.add_argument("--allow-edit", action=argparse.BooleanOptionalAction, default=None,
-                     help="let the panel add, edit and remove jobs (off by default)")
+                     help="let the panel add/edit/remove jobs and change settings (on by default)")
     web.add_argument("--lan-only", action=argparse.BooleanOptionalAction, default=None,
                      help="refuse devices outside private networks (on by default)")
     web.add_argument("--boot", action=argparse.BooleanOptionalAction, default=None,

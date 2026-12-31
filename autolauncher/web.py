@@ -40,9 +40,14 @@ _EDITABLE = {f.name for f in fields(Job)} - {"name"}
 def load_config() -> dict:
     cfg = core.read_json(WEB_FILE, {})
     cfg = cfg if isinstance(cfg, dict) else {}
+    if cfg.get("password_hash") and cfg.get("config_version", 1) < 2:
+        # 1.1.0 stored "allow_edit": false as its default; managing jobs and
+        # settings from the panel is now on unless switched off on purpose.
+        cfg["allow_edit"] = True
+    cfg["config_version"] = 2
     cfg.setdefault("port", DEFAULT_PORT)
     cfg.setdefault("bind", "0.0.0.0")
-    cfg.setdefault("allow_edit", False)
+    cfg.setdefault("allow_edit", True)
     cfg.setdefault("lan_only", True)
     cfg.setdefault("on_boot", True)
     return cfg
@@ -183,6 +188,17 @@ def enable_service(on_boot: bool = True) -> str | None:
         core._systemctl("disable", core.WEB_UNIT, check=False)
     core._systemctl("restart", core.WEB_UNIT)
     return core.ensure_linger() if on_boot else None
+
+
+def migrate_service() -> str:
+    """After an upgrade: store the config in its current form and restart the
+    panel so it runs the new code."""
+    with core.locked():
+        save_config(load_config())
+    if core._write_unit_file(core.WEB_UNIT, render_unit()):
+        core._systemctl("daemon-reload")
+    core._systemctl("try-restart", core.WEB_UNIT, check=False)
+    return "The LAN panel was restarted so it runs the new version."
 
 
 def service_on_boot() -> bool:
@@ -443,6 +459,32 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True}, {
                 "Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"})
 
+        if path == ["settings"] and method == "GET":
+            return self._json(200, self._settings_view())
+
+        if path == ["settings"] and method == "PUT":
+            self._require_edit(can_edit)
+            return self._json(200, self._save_settings(body))
+
+        if path == ["settings", "password"] and method == "POST":
+            self._require_edit(can_edit)
+            cfg = self.server.cfg
+            addr = self._client()
+            wait = self.server.throttle.wait_seconds(addr)
+            if wait:
+                raise ApiError(429, f"Too many wrong passwords. Try again in {wait} seconds.")
+            if not check_password(cfg, str(body.get("current", ""))):
+                self.server.throttle.failed(addr)
+                raise ApiError(403, "The current password is wrong.")
+            with core.locked():
+                set_password(cfg, str(body.get("new", "")))
+                save_config(cfg)
+            cookie = (f"{COOKIE}={make_session(cfg)}; Max-Age={SESSION_SECONDS}; "
+                      "Path=/; HttpOnly; SameSite=Strict")
+            return self._json(200, {"ok": True, "message":
+                                    "Password changed. Other devices have to sign in again."},
+                              {"Set-Cookie": cookie})
+
         if path == ["jobs"] and method == "GET":
             jobs = core.load_jobs()
             status = core.all_status(jobs)
@@ -486,6 +528,10 @@ class Handler(BaseHTTPRequestHandler):
                 journal = query.get("journal", ["0"])[0] == "1"
                 return self._json(200, {"lines": core.job_logs(job, lines=lines, journal=journal),
                                         "source": "journal" if journal or not job.log_to_file else "file"})
+            if rest == ["rename"] and method == "POST":
+                self._require_edit(can_edit)
+                new = core.rename_job(job, str(body.get("new_name", "")))
+                return self._json(200, {"ok": True, "message": f"Renamed {job.name} to {new.name}"})
             if len(rest) == 1 and method == "POST":
                 return self._json(200, {"ok": True, "message": self._action(job, rest[0])})
         raise ApiError(404, "Not found.")
@@ -493,8 +539,85 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _require_edit(can_edit: bool):
         if not can_edit:
-            raise ApiError(403, "Adding, editing and removing jobs is turned off for this panel. "
-                                "Turn it on with: autolaunch web enable --allow-edit")
+            raise ApiError(403, "Changing jobs and settings is turned off for this panel. "
+                                "Turn it on, on the machine, with: autolaunch web enable --allow-edit")
+
+    def _settings_view(self) -> dict:
+        cfg = self.server.cfg
+        return {
+            "version": __version__,
+            "host": socket.gethostname(),
+            "can_edit": bool(cfg.get("allow_edit")),
+            "port": int(cfg["port"]),
+            "lan_only": bool(cfg.get("lan_only", True)),
+            "on_boot": service_on_boot(),
+            "managed": (core.SYSTEMD_USER_DIR / core.WEB_UNIT).is_file(),
+            "urls": urls(cfg),
+            "update_interval_min": core.update_interval(),
+            "github_token_set": bool(releases.get_token()),
+            "boot": boot_info(),
+            "config_dir": str(core.CONFIG_DIR),
+        }
+
+    def _save_settings(self, body: dict) -> dict:
+        """Apply the settings in `body`; anything left out stays as it is."""
+        cfg = self.server.cfg
+        notes = []
+        restart = False
+        new_port = None
+        if "port" in body:
+            try:
+                port = int(body["port"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "The port must be a number.")
+            if port != int(cfg["port"]):
+                if not 1024 <= port <= 65535:
+                    raise ApiError(400, "The port must be between 1024 and 65535.")
+                if port_owner(dict(cfg, port=port)) != "free":
+                    raise ApiError(400, f"Port {port} is already used by another program on this machine.")
+                new_port = port
+        if "update_interval_min" in body:
+            try:
+                minutes = int(body["update_interval_min"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "The update interval must be a number of minutes.")
+            if minutes != core.update_interval():
+                core.set_update_interval(minutes)
+                notes.append(f"Releases are checked every {minutes} minutes")
+        if body.get("github_token_clear"):
+            releases.set_token(None)
+            notes.append("GitHub token removed")
+        elif str(body.get("github_token") or "").strip():
+            token = str(body["github_token"]).strip()
+            if any(c.isspace() for c in token) or len(token) > 400:
+                raise ApiError(400, "That does not look like a GitHub token.")
+            releases.set_token(token)
+            notes.append("GitHub token saved")
+        with core.locked():
+            if "lan_only" in body and bool(body["lan_only"]) != bool(cfg.get("lan_only", True)):
+                cfg["lan_only"] = bool(body["lan_only"])
+                notes.append("Only local-network devices: " + ("on" if cfg["lan_only"] else "off"))
+            if "allow_edit" in body and not body["allow_edit"]:
+                cfg["allow_edit"] = False  # one-way from here: back on only from the machine
+                notes.append("Changes from the panel are now turned off")
+            if "on_boot" in body and bool(body["on_boot"]) != service_on_boot():
+                cfg["on_boot"] = bool(body["on_boot"])
+                if not (core.SYSTEMD_USER_DIR / core.WEB_UNIT).is_file():
+                    raise ApiError(400, "This panel was started by hand. Run 'autolaunch web enable' "
+                                        "on the machine to let it start on boot.")
+                core._systemctl("enable" if cfg["on_boot"] else "disable", core.WEB_UNIT)
+                if cfg["on_boot"]:
+                    core.ensure_linger()
+                notes.append("The panel " + ("starts" if cfg["on_boot"] else "no longer starts") + " on boot")
+            if new_port:
+                cfg["port"] = new_port
+                restart = True
+                notes.append(f"The panel moves to port {new_port}")
+            save_config(cfg)
+        if restart:
+            self.server.restart_soon()
+        return {"ok": True, "message": ". ".join(notes) or "Nothing changed", "restarting": restart,
+                "port": int(cfg["port"])}
 
     def _action(self, job: Job, action: str) -> str:
         if action == "start":
@@ -549,6 +672,17 @@ class Server(ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         super().__init__((cfg["bind"], int(cfg["port"])), Handler)
 
+    def restart_soon(self) -> None:
+        """Come back on the newly configured port, after the reply has gone out."""
+        def run():
+            time.sleep(0.7)
+            if (core.SYSTEMD_USER_DIR / core.WEB_UNIT).is_file() and service_active():
+                core._systemctl("restart", "--no-block", core.WEB_UNIT, check=False)
+            else:  # started by hand: re-run ourselves with the saved config
+                self.restart_requested = True
+                self.shutdown()
+        threading.Thread(target=run, daemon=True).start()
+
 
 def serve(cfg: dict | None = None) -> None:
     cfg = cfg or load_config()
@@ -567,3 +701,5 @@ def serve(cfg: dict | None = None) -> None:
         pass
     finally:
         server.server_close()
+    if getattr(server, "restart_requested", False):
+        serve(load_config())

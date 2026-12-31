@@ -40,7 +40,7 @@ LOG_KEEP_BYTES = 1024 * 1024
 DEFAULT_UPDATE_INTERVAL_MIN = 30
 # Bumped whenever generated unit files or the config layout change, so an
 # upgraded installation knows it has to regenerate what an older one wrote.
-SCHEMA = 2
+SCHEMA = 3
 
 
 class JobError(Exception):
@@ -250,7 +250,10 @@ def migrate() -> list[str]:
     Returns messages for the user (empty when nothing had to be done).
     """
     settings = load_settings()
-    if not isinstance(settings, dict) or settings.get("schema") == SCHEMA or not JOBS_FILE.is_file():
+    panel = (SYSTEMD_USER_DIR / WEB_UNIT).is_file()
+    if not isinstance(settings, dict) or settings.get("schema") == SCHEMA:
+        return []
+    if not JOBS_FILE.is_file() and not panel:
         return []
     messages = []
     with locked():
@@ -267,6 +270,9 @@ def migrate() -> list[str]:
         try:
             _systemctl("daemon-reload")
             sync_updater()
+            if panel:
+                from . import web
+                messages.append(web.migrate_service())
         except JobError as exc:
             # leave the schema unstamped so the next run tries again
             return messages + [f"Upgrade not finished, will retry: {exc}"]
