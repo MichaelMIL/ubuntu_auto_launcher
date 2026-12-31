@@ -636,6 +636,21 @@ class WebPanel(Base):
         # the release updater timer is installed for boot as well
         self.assertIn("ubuntu-auto-launcher-updater.timer", self.sd.enabled)
 
+    def test_port_taken_by_another_program_is_detected(self):
+        self.assertEqual(web.port_owner(dict(self.cfg, port=self.port)), "ours")
+        self.assertEqual(web.port_owner(dict(self.cfg, port=GITHUB.port)), "other")
+        self.assertEqual(web.port_owner(dict(self.cfg, port=1)), "free")
+        from autolauncher import cli
+        web.save_config(dict(self.cfg, port=GITHUB.port))
+        err, real = io.StringIO(), sys.stderr
+        sys.stderr = err
+        try:
+            self.assertEqual(cli.main(["web", "enable"]), 1)
+        finally:
+            sys.stderr = real
+        self.assertIn("already used by another program", err.getvalue())
+        self.assertNotIn(core.WEB_UNIT, self.sd.enabled)
+
     def test_only_local_network_clients(self):
         class H(web.Handler):
             def __init__(self, addr, cfg):

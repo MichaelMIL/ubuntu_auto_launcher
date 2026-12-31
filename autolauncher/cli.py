@@ -340,8 +340,22 @@ def cmd_web(args: argparse.Namespace) -> None:
         if not cfg.get("password_hash"):
             new_password = web.generate_password()
             web.set_password(cfg, new_password)
+        if web.port_owner(cfg) == "other":
+            raise JobError(
+                f"Port {cfg['port']} is already used by another program on this machine, so the "
+                "panel cannot use it.\n"
+                f"Pick a free one:  autolaunch web enable --port {web.free_port(cfg, cfg['port'] + 1)}\n"
+                f"See what holds it: ss -ltnp | grep :{cfg['port']}")
         web.save_config(cfg)
         warning = web.enable_service(on_boot=cfg["on_boot"])
+        for _ in range(20):  # give systemd a moment, then make sure it really answers
+            if web.port_owner(cfg) == "ours":
+                break
+            time.sleep(0.25)
+        else:
+            raise JobError(
+                "The panel was enabled but is not answering. Look at why with:\n"
+                f"  journalctl --user -u {core.WEB_UNIT} -n 20 --no-pager")
         print(f"LAN control panel is on (port {cfg['port']}) and "
               + ("starts on every boot." if cfg["on_boot"]
                  else "does NOT start on boot (change with: autolaunch web enable --boot)."))
@@ -383,8 +397,12 @@ def cmd_web(args: argparse.Namespace) -> None:
     if not installed:
         print("LAN control panel is off. Turn it on with: autolaunch web enable")
         return
-    print(f"LAN control panel: {'running' if web.service_active() else 'NOT running'} "
+    owner = web.port_owner(cfg)
+    print(f"LAN control panel: {'running' if owner == 'ours' else 'NOT running'} "
           f"(port {cfg['port']}, bind {cfg['bind']})")
+    if owner == "other":
+        print(f"  Another program is using port {cfg['port']} — that is what a browser reaches.\n"
+              f"  Move the panel: autolaunch web enable --port {web.free_port(cfg, cfg['port'] + 1)}")
     on_boot = web.service_on_boot()
     print(f"Starts on boot:                 {'yes' if on_boot else 'no (autolaunch web enable --boot)'}")
     if on_boot and core.linger_enabled() is False:

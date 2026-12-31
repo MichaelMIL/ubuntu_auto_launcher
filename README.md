@@ -127,6 +127,9 @@ Things to know:
   addresses (e.g. Tailscale), use `--no-lan-only`.
 - Wrong passwords are rate-limited, and sessions last 30 days per device.
 - If the page doesn't load, the firewall is the usual cause: `sudo ufw allow 8765/tcp`.
+- If the page shows something that isn't AutoLaunch, another program already
+  uses that port — `autolaunch web status` says so; move the panel with
+  `autolaunch web enable --port 8770`.
 
 ## GUI
 

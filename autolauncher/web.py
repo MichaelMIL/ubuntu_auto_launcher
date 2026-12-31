@@ -127,6 +127,30 @@ def urls(cfg: dict) -> list[str]:
     return result or [f"http://localhost:{port}"]
 
 
+def port_owner(cfg: dict) -> str:
+    """Who answers on the panel's port: 'free', 'ours' or 'other' (another program)."""
+    import http.client
+    host = cfg["bind"] if cfg["bind"] not in ("0.0.0.0", "::", "") else "127.0.0.1"
+    conn = http.client.HTTPConnection(host, int(cfg["port"]), timeout=3)
+    try:
+        conn.request("HEAD", "/")
+        server = conn.getresponse().getheader("Server", "")
+    except ConnectionRefusedError:
+        return "free"
+    except (OSError, http.client.HTTPException):
+        return "other"  # something holds the port but is not our panel
+    finally:
+        conn.close()
+    return "ours" if server.startswith("AutoLaunch/") else "other"
+
+
+def free_port(cfg: dict, start: int) -> int:
+    for port in range(start, start + 50):
+        if port_owner(dict(cfg, port=port)) == "free":
+            return port
+    return start
+
+
 # ---- systemd service -------------------------------------------------------
 
 def render_unit() -> str:
