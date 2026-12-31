@@ -73,6 +73,8 @@ main { padding: 16px 12px 80px; }
 .switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .15s; }
 .switch[aria-checked=true] { background: var(--ok); }
 .switch[aria-checked=true]::after { left: 24px; }
+.notice { margin: 0 0 12px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--wait); color: var(--ink); overflow-wrap: anywhere; }
+.notice code { font-family: ui-monospace, "Ubuntu Mono", Menlo, Consolas, monospace; font-size: .9em; }
 .empty { text-align: center; color: var(--muted); padding: 48px 16px; }
 .empty code, .hint code { font-family: ui-monospace, "Ubuntu Mono", Menlo, Consolas, monospace; font-size: .9em; background: var(--surface); padding: 2px 6px; border-radius: 4px; }
 .addbar { margin-top: 16px; }
@@ -138,6 +140,7 @@ legend { padding: 0 6px; font-weight: 600; }
 </section>
 
 <main id="app" hidden>
+  <p class="notice" id="bootnote" hidden></p>
   <div id="jobs"></div>
   <div class="addbar" id="addbar" hidden><button id="add">Add a job</button></div>
 </main>
@@ -324,6 +327,11 @@ function render() {
       h("p", null, "Add one on the machine with ", h("code", null, "autolaunch add script.py"),
         data.can_edit ? ", or use the button below." : "."))]));
   $("addbar").hidden = !data.can_edit;
+  const note = $("bootnote"), anyBoot = jobs.some(j => j.status.enabled);
+  note.hidden = !(data.boot && data.boot.before_login === false && anyBoot);
+  if (!note.hidden) note.replaceChildren(
+    "Jobs set to start on boot will only start once someone logs in on " + data.host +
+    ". To start them at power-on, run this on the machine: ", h("code", null, data.boot.fix));
   if (focusName) {
     const again = [...box.children].find(c => c.dataset.name === focusName);
     const b = again && again.querySelectorAll("button")[focusIdx];
@@ -433,6 +441,7 @@ function openEdit(job) {
         field("Seconds between restarts", "restart_delay", c.restart_delay, null, num),
         field("Longest wait for network (s)", "network_timeout", c.network_timeout, null, num)),
       field("Extra seconds to wait before starting", "start_delay", c.start_delay, null, num)),
+    job ? null : check("Start when the machine boots", "enable", true),
     job ? null : check("Start it right away", "start", true)].filter(Boolean));
   $("editdlg").showModal();
 }

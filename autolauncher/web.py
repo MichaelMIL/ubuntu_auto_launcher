@@ -44,6 +44,7 @@ def load_config() -> dict:
     cfg.setdefault("bind", "0.0.0.0")
     cfg.setdefault("allow_edit", False)
     cfg.setdefault("lan_only", True)
+    cfg.setdefault("on_boot", True)
     return cfg
 
 
@@ -148,12 +149,31 @@ def render_unit() -> str:
     ])
 
 
-def enable_service() -> str | None:
+def enable_service(on_boot: bool = True) -> str | None:
+    """Start the panel now; `on_boot` decides whether it also starts at boot."""
     if core._write_unit_file(core.WEB_UNIT, render_unit()):
         core._systemctl("daemon-reload")
-    core._systemctl("enable", core.WEB_UNIT)
+    if on_boot:
+        core._systemctl("enable", core.WEB_UNIT)
+    else:
+        core._systemctl("disable", core.WEB_UNIT, check=False)
     core._systemctl("restart", core.WEB_UNIT)
-    return core.ensure_linger()
+    return core.ensure_linger() if on_boot else None
+
+
+def service_on_boot() -> bool:
+    return core._systemctl("is-enabled", core.WEB_UNIT, check=False).stdout.strip() == "enabled"
+
+
+_boot_cache = (0.0, None)
+
+
+def boot_info() -> dict:
+    """Whether boot-start can work at all (cached: asked on every poll)."""
+    global _boot_cache
+    if time.time() - _boot_cache[0] > 60:
+        _boot_cache = (time.time(), core.linger_enabled())
+    return {"before_login": _boot_cache[1], "fix": core.linger_fix_command()}
 
 
 def disable_service() -> None:
@@ -406,6 +426,7 @@ class Handler(BaseHTTPRequestHandler):
                 "host": socket.gethostname(),
                 "version": __version__,
                 "can_edit": can_edit,
+                "boot": boot_info(),
                 "update_interval_min": core.update_interval(),
                 "default_python": core.default_python(),
                 "jobs": [job_view(jobs[n], status[n], can_edit) for n in sorted(jobs)],

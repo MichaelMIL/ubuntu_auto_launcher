@@ -16,9 +16,11 @@ REFRESH_MS = 3000
 class JobDialog(tk.Toplevel):
     """Modal add/edit dialog. Result is stored in self.result (Job or None)."""
 
-    def __init__(self, parent: tk.Tk, job: Job | None = None):
+    def __init__(self, parent: tk.Tk, job: Job | None = None, on_boot: bool = True):
         super().__init__(parent)
         self.result: Job | None = None
+        self.on_boot = on_boot
+        self.v_on_boot = tk.BooleanVar(value=on_boot)
         self._editing = job is not None
         self.title("Edit job" if self._editing else "Add job")
         self.transient(parent)
@@ -94,6 +96,9 @@ class JobDialog(tk.Toplevel):
         opts.grid(row=row, column=0, columnspan=3, sticky="we", pady=(10, 4))
         row += 1
 
+        ttk.Checkbutton(
+            opts, text="Launch on boot", variable=self.v_on_boot,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(
             opts, text="Auto-restart if the script exits or crashes",
             variable=self.v_restart,
@@ -190,6 +195,7 @@ class JobDialog(tk.Toplevel):
             messagebox.showerror("Invalid job", str(exc), parent=self)
             return
         self.result = job
+        self.on_boot = self.v_on_boot.get()
         self.destroy()
 
 
@@ -341,14 +347,15 @@ class App(tk.Tk):
             self._status(f"Downloading the latest release of {job.repo} ...")
             self.update_idletasks()
         try:
-            warnings = core.add_job(job)
+            warnings = core.add_job(job, enable=dialog.on_boot)
         except JobError as exc:
             messagebox.showerror("Could not add the job", str(exc), parent=self)
             self.refresh()
             return
         for warning in warnings:
             messagebox.showwarning("Boot start", warning, parent=self)
-        if messagebox.askyesno("Start now?", f"Job '{job.name}' will run on boot.\nStart it now as well?", parent=self):
+        if messagebox.askyesno("Start now?", f"Job '{job.name}' " + ("will run on boot." if dialog.on_boot else "was added (not launched on boot).")
+                               + "\nStart it now?", parent=self):
             try:
                 core.start_job(job)
             except JobError as exc:
@@ -359,13 +366,19 @@ class App(tk.Tk):
         job = self._selected()
         if not job:
             return
-        dialog = JobDialog(self, job)
+        was_on_boot = core.job_status(job)["enabled"]
+        dialog = JobDialog(self, job, on_boot=was_on_boot)
         self.wait_window(dialog)
         updated = dialog.result
         if not updated:
             return
         try:
             core.apply_job(updated)
+            if dialog.on_boot != was_on_boot:
+                (core.enable_job if dialog.on_boot else core.disable_job)(updated)
+                warning = core.ensure_linger() if dialog.on_boot else None
+                if warning:
+                    messagebox.showwarning("Boot start", warning, parent=self)
         except JobError as exc:
             messagebox.showerror("Could not save the job", str(exc), parent=self)
         self.refresh(keep=updated.name)
@@ -482,7 +495,13 @@ class App(tk.Tk):
 
 
 def main() -> int:
+    try:
+        notes = core.migrate()
+    except JobError as exc:
+        notes = [str(exc)]
     app = App()
+    if notes:
+        app.after(200, lambda: messagebox.showinfo("AutoLaunch upgraded", "\n".join(notes), parent=app))
     app.mainloop()
     return 0
 

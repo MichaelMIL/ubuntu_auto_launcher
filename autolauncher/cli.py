@@ -179,7 +179,10 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"Unit:       {job.unit_name}")
     print(f"Active:     {st['active']} ({st['sub']})  pid={st['pid']}"
           + (f"  restarts={st['restarts']}" if st["restarts"] else ""))
-    print(f"On boot:    {'yes' if st['enabled'] else 'no'}")
+    on_boot = "yes" if st["enabled"] else f"no (autolaunch enable {job.name})"
+    if st["enabled"] and core.linger_enabled() is False:
+        on_boot = f"only after you log in — fix: {core.linger_fix_command()}"
+    print(f"On boot:    {on_boot}")
     print(f"Restart:    {'always, %ss delay' % job.restart_delay if job.auto_restart else 'no'}")
     print(f"Wait net:   {'yes, %ss timeout' % job.network_timeout if job.wait_for_network else 'no'}")
     if job.start_delay:
@@ -332,12 +335,16 @@ def cmd_web(args: argparse.Namespace) -> None:
             cfg["allow_edit"] = args.allow_edit
         if args.lan_only is not None:
             cfg["lan_only"] = args.lan_only
+        if args.boot is not None:
+            cfg["on_boot"] = args.boot
         if not cfg.get("password_hash"):
             new_password = web.generate_password()
             web.set_password(cfg, new_password)
         web.save_config(cfg)
-        warning = web.enable_service()
-        print(f"LAN control panel is on (port {cfg['port']}) and starts on every boot.")
+        warning = web.enable_service(on_boot=cfg["on_boot"])
+        print(f"LAN control panel is on (port {cfg['port']}) and "
+              + ("starts on every boot." if cfg["on_boot"]
+                 else "does NOT start on boot (change with: autolaunch web enable --boot)."))
         _print_urls(cfg)
         if new_password:
             print(f"\nPassword: {new_password}")
@@ -378,6 +385,10 @@ def cmd_web(args: argparse.Namespace) -> None:
         return
     print(f"LAN control panel: {'running' if web.service_active() else 'NOT running'} "
           f"(port {cfg['port']}, bind {cfg['bind']})")
+    on_boot = web.service_on_boot()
+    print(f"Starts on boot:                 {'yes' if on_boot else 'no (autolaunch web enable --boot)'}")
+    if on_boot and core.linger_enabled() is False:
+        print(f"  ...but only after you log in. Fix: {core.linger_fix_command()}")
     print(f"Add/edit/remove from the panel: {'allowed' if cfg['allow_edit'] else 'not allowed'}")
     print(f"Only local-network devices:     {'yes' if cfg['lan_only'] else 'no'}")
     _print_urls(cfg)
@@ -502,6 +513,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="let the panel add, edit and remove jobs (off by default)")
     web.add_argument("--lan-only", action=argparse.BooleanOptionalAction, default=None,
                      help="refuse devices outside private networks (on by default)")
+    web.add_argument("--boot", action=argparse.BooleanOptionalAction, default=None,
+                     help="start the panel on every boot (on by default)")
     web.add_argument("--generate", action="store_true", help="with 'password': generate a random one")
     web.set_defaults(func=cmd_web)
 
@@ -514,6 +527,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        for message in core.migrate():
+            print(message, file=sys.stderr)
         args.func(args)
     except KeyboardInterrupt:
         return 130

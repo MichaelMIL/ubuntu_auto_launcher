@@ -38,6 +38,9 @@ ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_KEEP_BYTES = 1024 * 1024
 DEFAULT_UPDATE_INTERVAL_MIN = 30
+# Bumped whenever generated unit files or the config layout change, so an
+# upgraded installation knows it has to regenerate what an older one wrote.
+SCHEMA = 2
 
 
 class JobError(Exception):
@@ -218,6 +221,8 @@ def load_jobs() -> dict[str, Job]:
 
 
 def save_jobs(jobs: dict[str, Job]) -> None:
+    if not JOBS_FILE.exists():
+        _stamp_schema()  # a fresh installation has nothing to migrate
     write_atomic(JOBS_FILE, json.dumps({n: asdict(j) for n, j in jobs.items()}, indent=2) + "\n")
 
 
@@ -227,6 +232,49 @@ def get_job(name: str) -> Job:
         known = ", ".join(sorted(jobs)) or "(none)"
         raise JobError(f"No job named {name!r}. Known jobs: {known}")
     return jobs[name]
+
+
+def _stamp_schema() -> None:
+    settings = load_settings()
+    if settings.get("schema") != SCHEMA:
+        settings["schema"] = SCHEMA
+        save_settings(settings)
+
+
+def migrate() -> list[str]:
+    """Bring files written by an older AutoLaunch version up to date.
+
+    Runs once after an upgrade (cheap no-op otherwise): regenerates every unit
+    file and installs the background timer. Running jobs are left running and
+    keep their start-on-boot setting; the new unit applies from their next start.
+    Returns messages for the user (empty when nothing had to be done).
+    """
+    settings = load_settings()
+    if not isinstance(settings, dict) or settings.get("schema") == SCHEMA or not JOBS_FILE.is_file():
+        return []
+    messages = []
+    with locked():
+        if load_settings().get("schema") == SCHEMA:  # another process got there first
+            return []
+        jobs = load_jobs()
+        done = 0
+        for name, job in sorted(jobs.items()):
+            try:
+                if _write_unit_file(job.unit_name, render_unit(job)):
+                    done += 1
+            except (JobError, OSError) as exc:
+                messages.append(f"Could not update job {name!r}: {exc}")
+        try:
+            _systemctl("daemon-reload")
+            sync_updater()
+        except JobError as exc:
+            # leave the schema unstamped so the next run tries again
+            return messages + [f"Upgrade not finished, will retry: {exc}"]
+        _stamp_schema()
+    if jobs:
+        messages.insert(0, f"Upgraded {len(jobs)} job(s) from an older AutoLaunch version "
+                           f"({done} unit file(s) regenerated; running jobs were not interrupted).")
+    return messages
 
 
 def load_settings() -> dict:
@@ -312,10 +360,14 @@ def _resolve_python(python: str) -> str:
 def render_unit(job: Job) -> str:
     script = str(job.script_path)
     workdir = str(Path(job.workdir).expanduser()) if job.workdir else str(Path(script).parent)
+    try:
+        user_args = shlex.split(job.args)
+    except ValueError as exc:
+        raise JobError(f"Cannot parse script arguments ({exc}): {job.args!r}")
     # paths are literal; in the user's arguments systemd still expands $VAR / ${VAR}
     exec_start = " ".join(
         [sd_quote(a).replace("$", "$$") for a in (_resolve_python(job.python), script)]
-        + [sd_quote(a) for a in shlex.split(job.args)]
+        + [sd_quote(a) for a in user_args]
     )
 
     lines = [
@@ -726,6 +778,28 @@ def sync_updater() -> None:
         _systemctl("restart", timer, check=False)
 
 
+def linger_enabled() -> bool | None:
+    """True if this user's services start at boot without anyone logging in.
+    None when it cannot be determined (no loginctl)."""
+    try:
+        check = subprocess.run(
+            ["loginctl", "show-user", getpass.getuser(), "--property=Linger"],
+            capture_output=True, text=True,
+        )
+    except (OSError, KeyError):
+        return None
+    if "Linger=yes" in check.stdout:
+        return True
+    return False if "Linger=" in check.stdout else None
+
+
+def linger_fix_command() -> str:
+    try:
+        return f"sudo loginctl enable-linger {getpass.getuser()}"
+    except (OSError, KeyError):
+        return "sudo loginctl enable-linger $USER"
+
+
 def ensure_linger() -> str | None:
     """Enable lingering so user services start at boot, before login.
 
@@ -733,11 +807,7 @@ def ensure_linger() -> str | None:
     """
     try:
         user = getpass.getuser()
-        check = subprocess.run(
-            ["loginctl", "show-user", user, "--property=Linger"],
-            capture_output=True, text=True,
-        )
-        if "Linger=yes" in check.stdout:
+        if linger_enabled():
             return None
         proc = subprocess.run(
             ["loginctl", "enable-linger", user], capture_output=True, text=True

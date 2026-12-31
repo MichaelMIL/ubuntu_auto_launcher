@@ -111,6 +111,7 @@ logs, and check for, install or roll back GitHub releases.
 autolaunch web status            # addresses, whether it is running
 autolaunch web password          # set a new password (signs every device out)
 autolaunch web enable --port 9000
+autolaunch web enable --no-boot      # run it now, but don't start it on boot
 autolaunch web enable --allow-edit   # also add / edit / remove jobs from the panel
 autolaunch web disable
 ```
@@ -137,6 +138,19 @@ Job list with live status (green = running, red = failed), Add/Edit dialog with
 all the options (interpreter, arguments, env vars, auto-restart, wait-for-network,
 delays, GitHub release source), Rename, start/stop/enable/disable buttons, an
 Update button for release jobs, and a live log viewer.
+
+## Upgrading from an older version
+
+```bash
+git pull                     # running from the checkout: that's all
+pipx install --force .       # only if you installed it with pipx / pip
+```
+
+Your jobs, their settings and their start-on-boot state are kept. The first
+`autolaunch` command (or opening the GUI) after the upgrade regenerates the
+unit files and installs the update timer by itself, and says so once. Running
+jobs are not interrupted — they pick up the regenerated unit at their next
+start. Until you run that first command, everything keeps working as before.
 
 ## How it works
 
