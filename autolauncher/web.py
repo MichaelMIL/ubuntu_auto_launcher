@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, core, releases
+from . import __version__, core, ports, releases
 from .core import Job, JobError
 
 WEB_FILE = core.CONFIG_DIR / "web.json"
@@ -260,8 +260,9 @@ class ApiError(Exception):
         self.status = status
 
 
-def job_view(job: Job, status: dict, include_config: bool) -> dict:
+def job_view(job: Job, status: dict, include_config: bool, job_ports: list | None = None) -> dict:
     view = {
+        "ports": job_ports or [],
         "name": job.name,
         "script": job.script,
         "status": status,
@@ -459,6 +460,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True}, {
                 "Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"})
 
+        if path == ["ports"] and method == "GET":
+            entries = []
+            for entry in ports.listening():
+                entry = dict(entry)
+                if not can_edit:  # command lines can carry secrets
+                    entry["command"] = ""
+                entries.append(entry)
+            return self._json(200, {"host": socket.gethostname(), "ports": entries})
+
         if path == ["settings"] and method == "GET":
             return self._json(200, self._settings_view())
 
@@ -488,6 +498,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == ["jobs"] and method == "GET":
             jobs = core.load_jobs()
             status = core.all_status(jobs)
+            used = ports.by_job()
             return self._json(200, {
                 "host": socket.gethostname(),
                 "version": __version__,
@@ -495,7 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                 "boot": boot_info(),
                 "update_interval_min": core.update_interval(),
                 "default_python": core.default_python(),
-                "jobs": [job_view(jobs[n], status[n], can_edit) for n in sorted(jobs)],
+                "jobs": [job_view(jobs[n], status[n], can_edit, used.get(n)) for n in sorted(jobs)],
             })
 
         if path == ["jobs"] and method == "POST":
@@ -671,6 +682,12 @@ class Server(ThreadingHTTPServer):
         if ":" in cfg["bind"]:
             self.address_family = socket.AF_INET6
         super().__init__((cfg["bind"], int(cfg["port"])), Handler)
+
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return  # a phone dropping its connection is not worth a traceback
+        super().handle_error(request, client_address)
 
     def restart_soon(self) -> None:
         """Come back on the newly configured port, after the reply has gone out."""
