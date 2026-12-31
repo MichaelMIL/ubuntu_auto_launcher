@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2c001e">
+<title>AutoLaunch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232c001e'/%3E%3Cpath d='M5 3.5v9l7-4.5z' fill='%23e95420'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #f4f0f5; --surface: #ffffff; --ink: #2c001e; --muted: #6e5a69; --line: #dcd2da;
+  --accent: #c7430f; --accent-ink: #ffffff; --ok: #0e8420; --bad: #c7162b; --wait: #a86500;
+  --idle: #a99aa5; --head: #2c001e; --head-ink: #fbf5f9; --head-muted: #cdb4c5;
+  --log-bg: #1f0716; --log-ink: #f0e4ec;
+  --r: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #170812; --surface: #26111f; --ink: #f6eef3; --muted: #b9a2b2; --line: #452a3c;
+    --accent: #f26b3a; --accent-ink: #1d0713; --ok: #46c25a; --bad: #ff6b7c; --wait: #f0a83a;
+    --idle: #6f5868; --head: #26111f; --log-bg: #0f040b;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.45 Ubuntu, "Ubuntu Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+[hidden] { display: none !important; }
+button, input, select { font: inherit; color: inherit; }
+button {
+  min-height: 44px; padding: 0 16px; border-radius: var(--r); border: 1px solid var(--line);
+  background: var(--surface); cursor: pointer; font-weight: 500; touch-action: manipulation;
+}
+button:active { transform: translateY(1px); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.danger { color: var(--bad); }
+button.quiet { border-color: transparent; background: none; color: var(--muted); padding: 0 10px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+header.top { background: var(--head); color: var(--head-ink); padding: 22px 20px 20px; padding-top: calc(22px + env(safe-area-inset-top)); }
+.top-in, main { max-width: 760px; margin: 0 auto; }
+.top-in { display: flex; align-items: flex-end; gap: 12px; }
+.top h1 { margin: 0; font-size: 1.75rem; line-height: 1.15; font-weight: 300; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.top h1 b { font-weight: 700; }
+.top p { margin: 6px 0 0; color: var(--head-muted); }
+.top .grow { flex: 1; min-width: 0; }
+.top button { background: none; border-color: #ffffff40; color: var(--head-ink); min-height: 40px; }
+
+main { padding: 16px 12px 80px; }
+.job {
+  background: var(--surface); border-radius: var(--r); margin-bottom: 10px;
+  border-left: 7px solid var(--idle); overflow: hidden;
+}
+.job[data-state=active] { border-left-color: var(--ok); }
+.job[data-state=failed] { border-left-color: var(--bad); }
+.job[data-state=activating], .job[data-state=deactivating] { border-left-color: var(--wait); }
+.job-head { display: flex; gap: 10px; align-items: center; padding: 14px 12px 14px 14px; }
+.job-title { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 0; min-height: 0; border-radius: 4px; }
+.job-title strong { display: block; font-size: 1.15rem; font-weight: 600; overflow-wrap: anywhere; }
+.job-title span { display: block; color: var(--muted); font-size: .92rem; font-weight: 400; }
+.job[data-state=failed] .job-title span { color: var(--bad); }
+.job-acts { display: flex; gap: 6px; flex-shrink: 0; }
+.job-more { border-top: 1px solid var(--line); padding: 12px 14px 14px; display: grid; gap: 12px; }
+.fact { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 32px; }
+.fact > div { min-width: 0; overflow-wrap: anywhere; }
+.fact small { display: block; color: var(--muted); }
+.fact .err { color: var(--bad); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+.switch { position: relative; width: 52px; height: 32px; flex-shrink: 0; border-radius: 16px; min-height: 0; padding: 0; background: var(--idle); border: 0; }
+.switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .15s; }
+.switch[aria-checked=true] { background: var(--ok); }
+.switch[aria-checked=true]::after { left: 24px; }
+.notice { margin: 0 0 12px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--wait); color: var(--ink); overflow-wrap: anywhere; }
+.notice code { font-family: ui-monospace, "Ubuntu Mono", Menlo, Consolas, monospace; font-size: .9em; }
+.empty { text-align: center; color: var(--muted); padding: 48px 16px; }
+.empty code, .hint code { font-family: ui-monospace, "Ubuntu Mono", Menlo, Consolas, monospace; font-size: .9em; background: var(--surface); padding: 2px 6px; border-radius: 4px; }
+.addbar { margin-top: 16px; }
+
+dialog { border: 0; padding: 0; color: var(--ink); background: var(--surface); border-radius: 14px; width: min(720px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+dialog::backdrop { background: #1d0713b0; }
+dialog.full { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; background: var(--log-bg); color: var(--log-ink); }
+.dlg { display: flex; flex-direction: column; max-height: inherit; height: 100%; }
+.dlg-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 18px; padding-top: calc(12px + env(safe-area-inset-top)); border-bottom: 1px solid var(--line); }
+.dlg-head h2 { flex: 1; margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.dlg-body { padding: 16px 18px; overflow: auto; flex: 1; }
+.dlg-foot { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px; padding-bottom: calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+dialog.full .dlg-head, dialog.full .dlg-foot { border-color: #ffffff22; }
+dialog.full button { background: #ffffff14; border-color: #ffffff2e; color: var(--log-ink); }
+pre.log { margin: 0; padding: 12px 14px; flex: 1; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, "Ubuntu Mono", Menlo, Consolas, monospace; }
+
+form.fields { display: grid; gap: 14px; }
+label.f { display: grid; gap: 4px; font-weight: 500; }
+label.f small { font-weight: 400; color: var(--muted); }
+label.f input, label.f select { min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); width: 100%; }
+label.c { display: flex; gap: 10px; align-items: center; min-height: 36px; }
+label.c input { width: 20px; height: 20px; accent-color: var(--accent); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+fieldset { border: 1px solid var(--line); border-radius: var(--r); padding: 12px; margin: 0; display: grid; gap: 12px; }
+legend { padding: 0 6px; font-weight: 600; }
+.formerr { color: var(--bad); white-space: pre-wrap; }
+
+#login { max-width: 380px; margin: 0 auto; padding: 40px 20px; }
+#login form { display: grid; gap: 14px; }
+#toast {
+  position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: var(--ink); color: var(--bg); padding: 12px 18px; border-radius: 24px; max-width: calc(100vw - 32px);
+  z-index: 10; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#toast.bad { background: var(--bad); color: #fff; }
+@media (max-width: 520px) {
+  .job-head { flex-wrap: wrap; }
+  .job-acts { width: 100%; }
+  .job-acts button { flex: 1; }
+  .two { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="top"><div class="top-in">
+  <div class="grow">
+    <h1>Scripts on <b id="host">this machine</b></h1>
+    <p id="summary">&nbsp;</p>
+  </div>
+  <button id="signout" hidden>Sign out</button>
+</div></header>
+
+<section id="login" hidden>
+  <form id="loginform">
+    <label class="f">Panel password
+      <input id="pw" type="password" autocomplete="current-password" required>
+      <small>Shown once by <code>autolaunch web enable</code>. Lost it? Run <code>autolaunch web password</code> on the machine.</small>
+    </label>
+    <div class="formerr" id="loginerr" role="alert"></div>
+    <button class="primary">Sign in</button>
+  </form>
+</section>
+
+<main id="app" hidden>
+  <p class="notice" id="bootnote" hidden></p>
+  <div id="jobs"></div>
+  <div class="addbar" id="addbar" hidden><button id="add">Add a job</button></div>
+</main>
+
+<dialog id="logdlg" class="full"><div class="dlg">
+  <div class="dlg-head"><h2 id="logtitle"></h2><button id="logclose">Close</button></div>
+  <pre class="log" id="logtext" tabindex="0"></pre>
+  <div class="dlg-foot">
+    <button id="logsrc"></button>
+    <button id="logclear">Clear log</button>
+  </div>
+</div></dialog>
+
+<dialog id="editdlg"><div class="dlg">
+  <div class="dlg-head"><h2 id="edittitle"></h2><button class="quiet" id="editcancel" type="button">Cancel</button></div>
+  <div class="dlg-body"><form class="fields" id="editform"></form></div>
+  <div class="dlg-foot"><div class="formerr" id="editerr" role="alert" style="flex:1"></div><button class="primary" id="editsave"></button></div>
+</div></dialog>
+
+<dialog id="confirmdlg"><div class="dlg">
+  <div class="dlg-body" id="confirmtext"></div>
+  <div class="dlg-foot"><button id="confirmno">Cancel</button><button class="primary" id="confirmyes"></button></div>
+</div></dialog>
+
+<div id="toast" role="status" hidden></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const open = new Set();          // names of expanded jobs
+let data = null, busy = new Set(), timer = null, logJob = null, logJournal = false, logTimer = null;
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch("/api/" + path, {
+    method, credentials: "same-origin",
+    headers: { "X-AutoLaunch": "1", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let json = {};
+  try { json = await res.json(); } catch (e) {}
+  if (res.status === 401 && path !== "login") { showLogin(); throw new Error("Sign in first."); }
+  if (!res.ok) throw new Error(json.error || ("Request failed (" + res.status + ")"));
+  return json;
+}
+
+let toastTimer;
+function toast(msg, bad) {
+  const t = $("toast");
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 7000 : 2800);
+}
+
+function showLogin() {
+  clearInterval(timer); timer = null;
+  $("app").hidden = true; $("signout").hidden = true; $("login").hidden = false;
+  $("summary").textContent = "Sign in to control them.";
+  $("pw").focus();
+}
+
+function ago(sec) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - sec));
+  if (s < 90) return s + " s";
+  if (s < 5400) return Math.round(s / 60) + " min";
+  if (s < 172800) return Math.round(s / 3600) + " h";
+  return Math.round(s / 86400) + " days";
+}
+
+function stateText(job) {
+  const s = job.status;
+  let text;
+  if (s.active === "active") text = "Running" + (s.since ? " for " + ago(s.since) : "");
+  else if (s.active === "activating")
+    text = s.sub === "auto-restart" ? "Crashed — restarting shortly" : "Starting…";
+  else if (s.active === "deactivating") text = "Stopping…";
+  else if (s.active === "failed") text = "Crashed" + (s.exit_code && s.exit_code !== "0" ? " (exit code " + s.exit_code + ")" : "");
+  else if (s.active === "inactive") text = "Stopped";
+  else text = "State unknown";
+  if (s.restarts > 0 && s.active !== "inactive") text += ", restarted " + s.restarts + "×";
+  const r = job.release;
+  if (r && r.installed) text += " — " + r.installed;
+  if (r && r.update_available) text += " (" + r.latest + " available)";
+  return text;
+}
+
+async function act(job, action, label) {
+  const key = job.name + "/" + action;
+  if (busy.has(key)) return;
+  busy.add(key); render();
+  try {
+    const res = await api("POST", "jobs/" + encodeURIComponent(job.name) + "/" + action);
+    toast(res.message || label);
+  } catch (e) { toast(e.message, true); }
+  busy.delete(key);
+  await refresh();
+}
+
+function btn(label, job, action, cls) {
+  const working = busy.has(job.name + "/" + action);
+  return h("button", { class: cls, disabled: working, on: { click: () => act(job, action, label) } },
+    working ? "Working…" : label);
+}
+
+function toggle(label, on, job, onAction, offAction) {
+  return h("button", { class: "switch", role: "switch", "aria-checked": String(!!on), "aria-label": label,
+    disabled: busy.has(job.name + "/" + onAction) || busy.has(job.name + "/" + offAction),
+    on: { click: () => act(job, on ? offAction : onAction, label) } });
+}
+
+function jobRow(job) {
+  const s = job.status, running = s.active === "active" || s.active === "activating" || s.active === "deactivating";
+  const expanded = open.has(job.name);
+  const el = h("section", { class: "job", "data-state": s.active },
+    h("div", { class: "job-head" },
+      h("button", { class: "job-title", "aria-expanded": String(expanded),
+          on: { click: () => { expanded ? open.delete(job.name) : open.add(job.name); render(); } } },
+        h("strong", null, job.name), h("span", null, stateText(job))),
+      h("div", { class: "job-acts" },
+        running ? btn("Stop", job, "stop") : btn("Start", job, "start", "primary"),
+        running ? btn("Restart", job, "restart") : null,
+        h("button", { on: { click: () => openLogs(job) } }, "Log"))));
+  if (!expanded) return el;
+
+  const more = h("div", { class: "job-more" });
+  more.append(h("div", { class: "fact" },
+    h("div", null, "Start when the machine boots",
+      h("small", null, job.auto_restart ? "Restarts by itself after a crash" : "Stays down after a crash")),
+    toggle("Start on boot", s.enabled, job, "enable", "disable")));
+
+  const r = job.release;
+  if (r) {
+    const checked = r.checked_at ? "checked " + ago(r.checked_at) + " ago" : "not checked yet";
+    more.append(h("div", { class: "fact" },
+      h("div", null, "Install new releases automatically",
+        h("small", null, r.repo + " — " + (r.installed || "nothing installed") + ", " + checked),
+        r.error ? h("small", { class: "err" }, r.error) : null),
+      toggle("Auto-update", r.auto_update, job, "auto-update-on", "auto-update-off")));
+    more.append(h("div", { class: "row" },
+      r.update_available ? btn("Update to " + r.latest, job, "update", "primary") : btn("Check for a new release", job, "check"),
+      r.update_available ? null : btn("Reinstall latest", job, "update"),
+      r.previous ? btn("Go back to " + r.previous, job, "rollback") : null));
+  } else {
+    more.append(h("div", { class: "fact" }, h("div", null, h("small", null, job.script))));
+  }
+  if (data.can_edit) {
+    more.append(h("div", { class: "row" },
+      h("button", { on: { click: () => openEdit(job) } }, "Edit settings"),
+      h("button", { class: "danger", on: { click: () => removeJob(job) } }, "Remove")));
+  }
+  el.append(more);
+  return el;
+}
+
+function render() {
+  if (!data) return;
+  $("host").textContent = data.host;
+  document.title = data.host + " — AutoLaunch";
+  const jobs = data.jobs, n = jobs.length;
+  const up = jobs.filter(j => j.status.active === "active").length;
+  const bad = jobs.filter(j => j.status.active === "failed").length;
+  const updates = jobs.filter(j => j.release && j.release.update_available).length;
+  let sum = n === 0 ? "Nothing set up yet." : up + " of " + n + " running";
+  if (bad) sum += ", " + bad + " crashed";
+  if (updates) sum += ", " + updates + (updates === 1 ? " update" : " updates") + " waiting";
+  $("summary").textContent = sum;
+  const box = $("jobs"), focus = document.activeElement, scroll = window.scrollY;
+  const focusJob = focus && focus.closest && focus.closest(".job");
+  const focusIdx = focusJob ? [...focusJob.querySelectorAll("button")].indexOf(focus) : -1;
+  const focusName = focusJob && focusJob.dataset.name;
+  box.replaceChildren(...(n ? jobs.map(j => { const r = jobRow(j); r.dataset.name = j.name; return r; }) : [
+    h("div", { class: "empty" }, h("p", null, "No scripts are registered on this machine."),
+      h("p", null, "Add one on the machine with ", h("code", null, "autolaunch add script.py"),
+        data.can_edit ? ", or use the button below." : "."))]));
+  $("addbar").hidden = !data.can_edit;
+  const note = $("bootnote"), anyBoot = jobs.some(j => j.status.enabled);
+  note.hidden = !(data.boot && data.boot.before_login === false && anyBoot);
+  if (!note.hidden) note.replaceChildren(
+    "Jobs set to start on boot will only start once someone logs in on " + data.host +
+    ". To start them at power-on, run this on the machine: ", h("code", null, data.boot.fix));
+  if (focusName) {
+    const again = [...box.children].find(c => c.dataset.name === focusName);
+    const b = again && again.querySelectorAll("button")[focusIdx];
+    if (b) b.focus({ preventScroll: true });
+  }
+  window.scrollTo(0, scroll);
+}
+
+async function refresh() {
+  try {
+    data = await api("GET", "jobs");
+    $("login").hidden = true; $("app").hidden = false; $("signout").hidden = false;
+    render();
+    if (!timer) timer = setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+  } catch (e) {
+    if ($("login").hidden) $("summary").textContent = "Cannot reach the machine — retrying…";
+  }
+}
+
+// ---- log viewer ----
+function openLogs(job) {
+  logJob = job; logJournal = !job.log_to_file;
+  $("logtitle").textContent = job.name;
+  $("logtext").textContent = "Loading…";
+  $("logdlg").showModal();
+  loadLogs(true);
+  logTimer = setInterval(() => loadLogs(false), 2500);
+}
+async function loadLogs(jump) {
+  if (!logJob) return;
+  $("logsrc").textContent = logJournal ? "Show script output" : "Show start/stop events";
+  $("logsrc").hidden = !logJob.log_to_file;
+  $("logclear").hidden = logJournal;
+  try {
+    const res = await api("GET", "jobs/" + encodeURIComponent(logJob.name) + "/logs?lines=400&journal=" + (logJournal ? 1 : 0));
+    const pre = $("logtext"), atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    const text = res.lines.join("\n") || (logJournal ? "No events recorded." : "No output yet.");
+    if (pre.textContent !== text) { pre.textContent = text; if (jump || atEnd) pre.scrollTop = pre.scrollHeight; }
+  } catch (e) { $("logtext").textContent = e.message; }
+}
+$("logsrc").onclick = () => { logJournal = !logJournal; $("logtext").textContent = "Loading…"; loadLogs(true); };
+$("logclear").onclick = async () => { await act(logJob, "clear-logs", "Cleared"); loadLogs(true); };
+$("logclose").onclick = () => $("logdlg").close();
+$("logdlg").addEventListener("close", () => { clearInterval(logTimer); logJob = null; });
+
+// ---- confirm ----
+function confirmBox(text, yes) {
+  return new Promise(resolve => {
+    const d = $("confirmdlg");
+    $("confirmtext").textContent = text; $("confirmyes").textContent = yes;
+    const done = v => { d.close(); resolve(v); };
+    $("confirmyes").onclick = () => done(true);
+    $("confirmno").onclick = () => done(false);
+    d.oncancel = () => resolve(false);
+    d.showModal();
+  });
+}
+async function removeJob(job) {
+  if (!await confirmBox("Stop " + job.name + " and remove it from this machine's startup? " +
+      (job.release ? "The downloaded release is deleted too." : "The script file itself is kept."), "Remove " + job.name)) return;
+  try { const r = await api("DELETE", "jobs/" + encodeURIComponent(job.name)); toast(r.message); }
+  catch (e) { toast(e.message, true); }
+  refresh();
+}
+
+// ---- add / edit ----
+let editing = null;
+function field(label, name, value, hint, attrs) {
+  return h("label", { class: "f" }, label,
+    h("input", Object.assign({ name, value: value == null ? "" : String(value), autocapitalize: "off", autocorrect: "off", spellcheck: "false" }, attrs || {})),
+    hint ? h("small", null, hint) : null);
+}
+function check(label, name, on) {
+  return h("label", { class: "c" }, h("input", { type: "checkbox", name, checked: !!on }), label);
+}
+function openEdit(job) {
+  editing = job || null;
+  const c = job ? job.config : { python: data.default_python, auto_restart: true, restart_delay: 5,
+    network_timeout: 90, start_delay: 0, log_to_file: true, auto_update: true, env: {} };
+  $("edittitle").textContent = job ? "Settings for " + job.name : "Add a job";
+  $("editsave").textContent = job ? "Save changes" : "Add job";
+  $("editerr").textContent = "";
+  const env = Object.entries(c.env || {}).map(([k, v]) => k + "=" + v).join("\n");
+  const num = { type: "number", min: "0", inputmode: "numeric" };
+  $("editform").replaceChildren(...[
+    job ? null : field("Name", "name", "", "Letters, digits, - and _", { required: true }),
+    h("fieldset", null, h("legend", null, "Where the code comes from"),
+      field("GitHub repository", "repo", c.repo, "owner/name — leave empty to run a file that is already on the machine"),
+      field("Script", "script", c.script, "A path on the machine, or a path inside the release when a repository is set", { required: true }),
+      field("Release asset", "asset", c.asset, "Optional file pattern such as app-*.zip. Empty uses the release's source code."),
+      field("Command to run after each download", "update_cmd", c.update_cmd, "Optional, runs inside the new release — e.g. installing requirements"),
+      check("Install new releases automatically", "auto_update", c.auto_update),
+      check("Include pre-releases", "prerelease", c.prerelease)),
+    h("fieldset", null, h("legend", null, "How it runs"),
+      field("Python interpreter", "python", c.python),
+      field("Script arguments", "args", c.args),
+      field("Working directory", "workdir", c.workdir, "Empty uses the script's own directory"),
+      h("label", { class: "f" }, "Environment variables",
+        h("textarea", { name: "env", rows: "3", autocapitalize: "off", spellcheck: "false",
+          style: "padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font:inherit;color:inherit;width:100%" }, env),
+        h("small", null, "One KEY=value per line"))),
+    h("fieldset", null, h("legend", null, "Starting and restarting"),
+      check("Restart by itself after a crash or exit", "auto_restart", c.auto_restart),
+      check("Wait for the network before starting", "wait_for_network", c.wait_for_network),
+      check("Keep script output in a log file", "log_to_file", c.log_to_file),
+      h("div", { class: "two" },
+        field("Seconds between restarts", "restart_delay", c.restart_delay, null, num),
+        field("Longest wait for network (s)", "network_timeout", c.network_timeout, null, num)),
+      field("Extra seconds to wait before starting", "start_delay", c.start_delay, null, num)),
+    job ? null : check("Start when the machine boots", "enable", true),
+    job ? null : check("Start it right away", "start", true)].filter(Boolean));
+  $("editdlg").showModal();
+}
+$("add").onclick = () => openEdit(null);
+$("editcancel").onclick = () => $("editdlg").close();
+$("editsave").onclick = async () => {
+  const f = $("editform");
+  if (!f.reportValidity()) return;
+  const body = {};
+  for (const el of f.elements) {
+    if (!el.name) continue;
+    if (el.type === "checkbox") body[el.name] = el.checked;
+    else if (el.name === "env") {
+      body.env = {};
+      for (const line of el.value.split("\n")) {
+        if (!line.trim()) continue;
+        const i = line.indexOf("=");
+        if (i < 1) { $("editerr").textContent = "Environment line is not KEY=value: " + line; return; }
+        body.env[line.slice(0, i).trim()] = line.slice(i + 1);
+      }
+    } else body[el.name] = el.type === "number" ? Number(el.value || 0) : el.value;
+  }
+  const save = $("editsave"), label = save.textContent;
+  save.disabled = true; save.textContent = body.repo ? "Downloading…" : "Saving…"; $("editerr").textContent = "";
+  try {
+    const res = editing
+      ? await api("PUT", "jobs/" + encodeURIComponent(editing.name), body)
+      : await api("POST", "jobs", body);
+    $("editdlg").close();
+    toast((res.warnings && res.warnings.length ? res.warnings.join("\n") + "\n" : "") + res.message, !!(res.warnings && res.warnings.length));
+    if (!editing) open.add(body.name);
+    refresh();
+  } catch (e) { $("editerr").textContent = e.message; }
+  save.disabled = false; save.textContent = label;
+};
+
+// ---- session ----
+$("loginform").onsubmit = async ev => {
+  ev.preventDefault();
+  $("loginerr").textContent = "";
+  try { await api("POST", "login", { password: $("pw").value }); $("pw").value = ""; refresh(); }
+  catch (e) { $("loginerr").textContent = e.message; }
+};
+$("signout").onclick = async () => { try { await api("POST", "logout"); } catch (e) {} data = null; showLogin(); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && timer) refresh(); });
+refresh();
+</script>
+</body>
+</html>

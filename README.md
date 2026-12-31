@@ -1,19 +1,24 @@
 # AutoLaunch — run Python scripts on boot on Ubuntu
 
-A small CLI + GUI tool that registers Python scripts as **systemd user services**, so they:
+A small CLI + GUI + phone-friendly web panel that registers Python scripts as
+**systemd user services**, so they:
 
 - start automatically on boot (even before you log in, via lingering),
 - optionally **auto-restart** when they crash or exit,
 - optionally **wait for wifi/network** before starting,
 - optionally start after an extra **delay**,
-- write their output to a **per-job log file** (and systemd events to journald).
+- write their output to a **per-job log file** (and systemd events to journald),
+- can be **pulled from a GitHub repo's releases** and updated automatically when a
+  new release is published,
+- can be **controlled from your phone** or any other device on your network.
 
-No root needed, no daemon of its own — systemd does the heavy lifting.
+No root needed, no third-party dependencies — systemd does the heavy lifting.
 
 ## Install
 
 ```bash
-pip install --user .        # gives you `autolaunch` and `autolaunch-gui`
+pipx install .              # gives you `autolaunch` and `autolaunch-gui`
+# (or `pip install --user .` on systems where pip still allows that)
 # or run without installing:
 chmod +x autolaunch         # needed once if the file was copied without permissions
 ./autolaunch --help         # (or: python3 autolaunch --help)
@@ -51,6 +56,78 @@ autolaunch remove myapp         # stop + delete
 autolaunch gui                  # open the GUI
 ```
 
+## Scripts from GitHub releases
+
+Point a job at a repository instead of a local file. AutoLaunch downloads the
+latest release, runs the script from it, and switches to new releases as they
+are published.
+
+```bash
+# run main.py from the latest release of owner/repo, and keep it up to date
+autolaunch add main.py --repo owner/repo --start
+
+# a release asset instead of the source code, plus a setup step per release
+autolaunch add src/app.py --repo https://github.com/owner/repo -n myapp \
+    --asset 'myapp-*.zip' \
+    --update-cmd '~/venvs/app/bin/pip install -r requirements.txt'
+
+# --prerelease       follow pre-releases too
+# --no-auto-update   only update when you say so
+
+autolaunch update                 # check every release job now, install what's new
+autolaunch update myapp --check   # only report
+autolaunch update myapp --tag v1.2.0   # pin to a release (turns auto-update off)
+autolaunch update myapp --rollback     # back to the previous release
+autolaunch update --interval 15   # background check every 15 min (default 30)
+autolaunch github-token           # for private repos / a higher API rate limit
+```
+
+How an update goes: the new release is downloaded and unpacked next to the
+running one, the script is checked to exist in it, `--update-cmd` runs inside
+it, and only then the job is switched over and restarted. If any step fails the
+old release keeps running and the error shows up in `autolaunch status`. The
+previous release stays on disk for `--rollback`.
+
+- Without `--asset` the release's source code is used. With it, `.zip` and
+  `.tar.*` assets are unpacked; any other file (e.g. a single `app.py`) is used as is.
+- Releases live in `~/.local/share/ubuntu-auto-launcher/releases/<job>/`, with
+  `current` pointing at the active one. Each update is a fresh directory, so let
+  your script keep its data elsewhere (set `--workdir`).
+- A systemd timer checks for releases; the job also checks once on every start
+  and still starts with what it has if GitHub can't be reached.
+
+## Control from your phone (LAN panel)
+
+```bash
+autolaunch web enable            # start the panel now and on every boot
+```
+
+This prints the addresses to open (e.g. `http://192.168.1.50:8765`) and a
+generated password — shown once. From the panel you can see what is running or
+crashed, start / stop / restart jobs, turn start-on-boot on and off, read live
+logs, and check for, install or roll back GitHub releases.
+
+```bash
+autolaunch web status            # addresses, whether it is running
+autolaunch web password          # set a new password (signs every device out)
+autolaunch web enable --port 9000
+autolaunch web enable --no-boot      # run it now, but don't start it on boot
+autolaunch web enable --allow-edit   # also add / edit / remove jobs from the panel
+autolaunch web disable
+```
+
+Things to know:
+
+- **Adding and editing jobs from the panel is off by default.** Whoever can do
+  that can run any command as your user, so only turn on `--allow-edit` on a
+  network you trust.
+- The panel speaks plain HTTP: fine on your home network, not something to
+  expose to the internet or use on public wifi. It refuses devices outside
+  private address ranges; if you reach the machine over a VPN with other
+  addresses (e.g. Tailscale), use `--no-lan-only`.
+- Wrong passwords are rate-limited, and sessions last 30 days per device.
+- If the page doesn't load, the firewall is the usual cause: `sudo ufw allow 8765/tcp`.
+
 ## GUI
 
 ```bash
@@ -59,7 +136,21 @@ autolaunch-gui        # or: autolaunch gui, or: python3 -m autolauncher.gui
 
 Job list with live status (green = running, red = failed), Add/Edit dialog with
 all the options (interpreter, arguments, env vars, auto-restart, wait-for-network,
-delays), Rename, start/stop/enable/disable buttons, and a live log viewer.
+delays, GitHub release source), Rename, start/stop/enable/disable buttons, an
+Update button for release jobs, and a live log viewer.
+
+## Upgrading from an older version
+
+```bash
+git pull                     # running from the checkout: that's all
+pipx install --force .       # only if you installed it with pipx / pip
+```
+
+Your jobs, their settings and their start-on-boot state are kept. The first
+`autolaunch` command (or opening the GUI) after the upgrade regenerates the
+unit files and installs the update timer by itself, and says so once. Running
+jobs are not interrupted — they pick up the regenerated unit at their next
+start. Until you run that first command, everything keeps working as before.
 
 ## How it works
 
@@ -75,7 +166,7 @@ Each job becomes `~/.config/systemd/user/autolaunch-<name>.service`:
 
 Job definitions live in `~/.config/ubuntu-auto-launcher/jobs.json`.
 `autolaunch apply` regenerates all unit files from that config (e.g. after
-editing it by hand or restoring a backup).
+editing it by hand, restoring a backup, or upgrading/moving AutoLaunch itself).
 
 ## Notes
 
@@ -86,5 +177,13 @@ editing it by hand or restoring a backup).
 - Script output lands in `~/.config/ubuntu-auto-launcher/logs/<name>.log`
   (plain files — `tail -f` works). Output is unbuffered (`PYTHONUNBUFFERED=1`),
   so `print()` shows up immediately. systemd's own events stay in journald:
-  `journalctl --user -u autolaunch-<name>`. Log files grow unbounded; clear
-  them with `autolaunch logs <name> --clear` or wire them into logrotate.
+  `journalctl --user -u autolaunch-<name>`. Log files are trimmed to their
+  newest 1 MB once they pass 5 MB; clear one with `autolaunch logs <name> --clear`.
+- Script arguments are passed literally (quotes work as in a shell); `$VAR`
+  and `${VAR}` are filled in by systemd from the job's environment.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v   # no systemd or network needed
+```

@@ -7,7 +7,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
-from . import __version__, core
+from . import __version__, core, releases
 from .core import Job, JobError
 
 REFRESH_MS = 3000
@@ -16,9 +16,11 @@ REFRESH_MS = 3000
 class JobDialog(tk.Toplevel):
     """Modal add/edit dialog. Result is stored in self.result (Job or None)."""
 
-    def __init__(self, parent: tk.Tk, job: Job | None = None):
+    def __init__(self, parent: tk.Tk, job: Job | None = None, on_boot: bool = True):
         super().__init__(parent)
         self.result: Job | None = None
+        self.on_boot = on_boot
+        self.v_on_boot = tk.BooleanVar(value=on_boot)
         self._editing = job is not None
         self.title("Edit job" if self._editing else "Add job")
         self.transient(parent)
@@ -38,6 +40,11 @@ class JobDialog(tk.Toplevel):
         self.v_net_timeout = tk.IntVar(value=job.network_timeout if job else 90)
         self.v_delay = tk.IntVar(value=job.start_delay if job else 0)
         self.v_log_file = tk.BooleanVar(value=job.log_to_file if job else True)
+        self.v_repo = tk.StringVar(value=job.repo if job else "")
+        self.v_asset = tk.StringVar(value=job.asset if job else "")
+        self.v_update_cmd = tk.StringVar(value=job.update_cmd if job else "")
+        self.v_auto_update = tk.BooleanVar(value=job.auto_update if job else True)
+        self.v_prerelease = tk.BooleanVar(value=job.prerelease if job else False)
         self.v_env = tk.StringVar(
             value=" ".join(f"{k}={v}" for k, v in job.env.items()) if job else ""
         )
@@ -65,10 +72,33 @@ class JobDialog(tk.Toplevel):
         entry("Working directory", self.v_workdir, browse=self._pick_workdir)
         entry("Environment (K=V K=V ...)", self.v_env)
 
+        gh = ttk.LabelFrame(body, text="GitHub release (optional)", padding=8)
+        gh.grid(row=row, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        row += 1
+        ttk.Label(
+            gh, foreground="#555",
+            text="Set a repository to download the script from its latest release.\n"
+                 "'Python script' is then a path inside the release, e.g. main.py",
+        ).grid(row=0, column=0, columnspan=2, sticky="w")
+        for i, (label, var) in enumerate((
+            ("Repository (owner/name)", self.v_repo),
+            ("Release asset pattern", self.v_asset),
+            ("Run after each download", self.v_update_cmd),
+        ), start=1):
+            ttk.Label(gh, text=label).grid(row=i, column=0, sticky="w", pady=2)
+            ttk.Entry(gh, textvariable=var, width=40).grid(row=i, column=1, sticky="we", padx=(8, 0), pady=2)
+        ttk.Checkbutton(gh, text="Install new releases automatically",
+                        variable=self.v_auto_update).grid(row=4, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(gh, text="Include pre-releases",
+                        variable=self.v_prerelease).grid(row=5, column=0, columnspan=2, sticky="w")
+
         opts = ttk.LabelFrame(body, text="Startup options", padding=8)
         opts.grid(row=row, column=0, columnspan=3, sticky="we", pady=(10, 4))
         row += 1
 
+        ttk.Checkbutton(
+            opts, text="Launch on boot", variable=self.v_on_boot,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(
             opts, text="Auto-restart if the script exits or crashes",
             variable=self.v_restart,
@@ -134,6 +164,12 @@ class JobDialog(tk.Toplevel):
                 return
             key, value = token.split("=", 1)
             env[key] = value
+        try:
+            numbers = [v.get() for v in (self.v_restart_delay, self.v_net_timeout, self.v_delay)]
+        except tk.TclError:
+            messagebox.showerror("Invalid number", "Delays and timeouts must be whole numbers.", parent=self)
+            return
+        restart_delay, net_timeout, delay = numbers
         job = Job(
             name=self.v_name.get().strip(),
             script=self.v_script.get().strip(),
@@ -141,12 +177,17 @@ class JobDialog(tk.Toplevel):
             args=self.v_args.get().strip(),
             workdir=self.v_workdir.get().strip(),
             auto_restart=self.v_restart.get(),
-            restart_delay=max(0, self.v_restart_delay.get()),
+            restart_delay=max(0, restart_delay),
             wait_for_network=self.v_wait_net.get(),
-            network_timeout=max(5, self.v_net_timeout.get()),
-            start_delay=max(0, self.v_delay.get()),
+            network_timeout=max(5, net_timeout),
+            start_delay=max(0, delay),
             env=env,
             log_to_file=self.v_log_file.get(),
+            repo=core.normalize_repo(self.v_repo.get()),
+            asset=self.v_asset.get().strip(),
+            update_cmd=self.v_update_cmd.get().strip(),
+            auto_update=self.v_auto_update.get(),
+            prerelease=self.v_prerelease.get(),
         )
         try:
             job.validate()
@@ -154,6 +195,7 @@ class JobDialog(tk.Toplevel):
             messagebox.showerror("Invalid job", str(exc), parent=self)
             return
         self.result = job
+        self.on_boot = self.v_on_boot.get()
         self.destroy()
 
 
@@ -190,22 +232,20 @@ class LogWindow(tk.Toplevel):
         self._refresh_now()
 
     def _refresh_now(self):
-        lines = core.job_logs(self.job, lines=200, journal=self.v_journal.get())
+        text = "\n".join(core.job_logs(self.job, lines=200, journal=self.v_journal.get()))
+        if text == getattr(self, "_shown", None):
+            return  # keep the scroll position and selection while nothing changes
+        self._shown = text
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
-        self.text.insert("end", "\n".join(lines) or "(no output yet)")
+        self.text.insert("end", text or "(no output yet)")
         self.text.configure(state="disabled")
         self.text.see("end")
 
     def _refresh(self):
         if not self._alive:
             return
-        lines = core.job_logs(self.job, lines=200, journal=self.v_journal.get())
-        self.text.configure(state="normal")
-        self.text.delete("1.0", "end")
-        self.text.insert("end", "\n".join(lines) or "(no output yet)")
-        self.text.configure(state="disabled")
-        self.text.see("end")
+        self._refresh_now()
         self.after(2000, self._refresh)
 
 
@@ -237,6 +277,7 @@ class App(tk.Tk):
         ):
             ttk.Button(toolbar, text=label, command=cmd).pack(side="left", padx=(0, 4))
         ttk.Button(toolbar, text="Logs...", command=self.show_logs).pack(side="left", padx=(10, 0))
+        ttk.Button(toolbar, text="Update", command=self.update_job).pack(side="left", padx=(4, 0))
 
         wrap = ttk.Frame(self, padding=8)
         wrap.pack(fill="both", expand=True)
@@ -302,20 +343,19 @@ class App(tk.Tk):
         job = dialog.result
         if not job:
             return
-        jobs = core.load_jobs()
-        if job.name in jobs:
-            messagebox.showerror("Duplicate", f"A job named {job.name!r} already exists.", parent=self)
-            return
-        jobs[job.name] = job
-        core.save_jobs(jobs)
+        if job.is_release:
+            self._status(f"Downloading the latest release of {job.repo} ...")
+            self.update_idletasks()
         try:
-            core.enable_job(job)
+            warnings = core.add_job(job, enable=dialog.on_boot)
         except JobError as exc:
-            messagebox.showerror("systemd error", str(exc), parent=self)
-        warning = core.ensure_linger()
-        if warning:
+            messagebox.showerror("Could not add the job", str(exc), parent=self)
+            self.refresh()
+            return
+        for warning in warnings:
             messagebox.showwarning("Boot start", warning, parent=self)
-        if messagebox.askyesno("Start now?", f"Job '{job.name}' will run on boot.\nStart it now as well?", parent=self):
+        if messagebox.askyesno("Start now?", f"Job '{job.name}' " + ("will run on boot." if dialog.on_boot else "was added (not launched on boot).")
+                               + "\nStart it now?", parent=self):
             try:
                 core.start_job(job)
             except JobError as exc:
@@ -326,20 +366,21 @@ class App(tk.Tk):
         job = self._selected()
         if not job:
             return
-        dialog = JobDialog(self, job)
+        was_on_boot = core.job_status(job)["enabled"]
+        dialog = JobDialog(self, job, on_boot=was_on_boot)
         self.wait_window(dialog)
         updated = dialog.result
         if not updated:
             return
-        jobs = core.load_jobs()
-        jobs[updated.name] = updated
-        core.save_jobs(jobs)
         try:
-            core.write_unit(updated)
-            if core.job_status(updated)["active"] == "active":
-                core.restart_job(updated)
+            core.apply_job(updated)
+            if dialog.on_boot != was_on_boot:
+                (core.enable_job if dialog.on_boot else core.disable_job)(updated)
+                warning = core.ensure_linger() if dialog.on_boot else None
+                if warning:
+                    messagebox.showwarning("Boot start", warning, parent=self)
         except JobError as exc:
-            messagebox.showerror("systemd error", str(exc), parent=self)
+            messagebox.showerror("Could not save the job", str(exc), parent=self)
         self.refresh(keep=updated.name)
 
     def rename_job(self):
@@ -374,13 +415,32 @@ class App(tk.Tk):
         ):
             return
         try:
-            core.remove_unit(job)
+            core.delete_job(job)
         except JobError as exc:
             messagebox.showerror("systemd error", str(exc), parent=self)
-        jobs = core.load_jobs()
-        jobs.pop(job.name, None)
-        core.save_jobs(jobs)
         self.refresh()
+
+    def update_job(self):
+        job = self._selected()
+        if not job:
+            return
+        if not job.is_release:
+            self._status(f"'{job.name}' is a local script - nothing to update. "
+                         "Set a GitHub repository in Edit... to enable updates.")
+            return
+        self._status(f"Checking {job.repo} ...")
+        self.update_idletasks()
+        try:
+            result = releases.update(job)
+        except JobError as exc:
+            messagebox.showerror("Update failed", str(exc), parent=self)
+            self.refresh(keep=job.name)
+            return
+        self.refresh(keep=job.name)
+        if result["updated"]:
+            self._status(f"{job.name}: updated to {result['tag']}")
+        else:
+            self._status(f"{job.name}: already on the latest release ({result['tag']})")
 
     def show_logs(self):
         job = self._selected()
@@ -392,10 +452,21 @@ class App(tk.Tk):
     def refresh(self, keep: str | None = None):
         selected = keep or (self.tree.selection()[0] if self.tree.selection() else None)
         self.tree.delete(*self.tree.get_children())
-        jobs = core.load_jobs()
+        try:
+            jobs = core.load_jobs()
+        except JobError as exc:
+            self._status(str(exc))
+            return
+        status = core.all_status(jobs)
         for name in sorted(jobs):
             job = jobs[name]
-            st = core.job_status(job)
+            st = status[name]
+            source = job.script
+            if job.is_release:
+                info = releases.release_info(job)
+                source = f"{job.repo} {info['installed'] or '(not installed)'} : {job.script}"
+                if info["update_available"]:
+                    source += f"  [{info['latest']} available]"
             tag = ()
             if st["active"] == "active":
                 tag = ("running",)
@@ -408,7 +479,7 @@ class App(tk.Tk):
                     "yes" if st["enabled"] else "no",
                     "yes" if job.auto_restart else "no",
                     "yes" if job.wait_for_network else "no",
-                    job.script,
+                    source,
                 ),
             )
         if selected and self.tree.exists(selected):
@@ -416,12 +487,21 @@ class App(tk.Tk):
         self._status(f"{len(jobs)} job(s) - config: {core.JOBS_FILE}")
 
     def _auto_refresh(self):
+        keep = self.statusbar.cget("text")
         self.refresh()
+        if not keep.endswith(str(core.JOBS_FILE)):
+            self._status(keep)  # don't wipe the result of the last action
         self.after(REFRESH_MS, self._auto_refresh)
 
 
 def main() -> int:
+    try:
+        notes = core.migrate()
+    except JobError as exc:
+        notes = [str(exc)]
     app = App()
+    if notes:
+        app.after(200, lambda: messagebox.showinfo("AutoLaunch upgraded", "\n".join(notes), parent=app))
     app.mainloop()
     return 0
 

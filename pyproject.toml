@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ubuntu-auto-launcher"
-version = "1.0.0"
-description = "Run Python scripts on boot on Ubuntu — CLI + GUI over systemd user services"
+version = "1.1.0"
+description = "Run Python scripts on boot on Ubuntu — CLI, GUI and LAN web panel over systemd user services, with GitHub release auto-update"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 
@@ -17,3 +17,6 @@ autolaunch-gui = "autolauncher.gui:main"
 
 [tool.setuptools.packages.find]
 include = ["autolauncher*"]
+
+[tool.setuptools.package-data]
+autolauncher = ["*.html"]
