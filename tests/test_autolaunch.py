@@ -473,6 +473,12 @@ class WebPanel(Base):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.cookie = ""
 
+    def restart(self, **changes):
+        self.server.shutdown()
+        self.server.server_close()
+        self.cfg.update(changes)
+        self.start()
+
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
@@ -512,6 +518,7 @@ class WebPanel(Base):
         self.assertEqual(self.call("GET", "/etc/passwd")[0], 404)
 
     def test_login_and_control(self):
+        self.restart(allow_edit=False)
         core.add_job(self.local_job(env={"SECRET": "s3"}))
         status, body, _ = self.call("POST", "/api/login", {"password": "wrong"})
         self.assertEqual((status, body["error"]), (401, "Wrong password."))
@@ -568,9 +575,17 @@ class WebPanel(Base):
         self.assertEqual(status, 429)
         self.assertIn("Try again in", body["error"])
 
-    def test_editing_is_off_by_default(self):
+    def test_editing_can_be_locked(self):
+        self.assertTrue(web.load_config()["allow_edit"])  # on unless switched off
+        self.restart(allow_edit=False)
         core.add_job(self.local_job())
         self.login()
+        self.assertEqual(self.call("PUT", "/api/settings", {"lan_only": False})[0], 403)
+        self.assertEqual(self.call("PUT", "/api/settings", {"allow_edit": True})[0], 403)
+        self.assertEqual(self.call("POST", "/api/settings/password",
+                                   {"current": "correct horse", "new": "something new"})[0], 403)
+        self.assertEqual(self.call("POST", "/api/jobs/hello/rename", {"new_name": "x"})[0], 403)
+        self.assertFalse(self.call("GET", "/api/settings")[1]["can_edit"])
         new = {"name": "two", "script": str(self.script)}
         self.assertEqual(self.call("POST", "/api/jobs", new)[0], 403)
         self.assertEqual(self.call("PUT", "/api/jobs/hello", {"restart_delay": 9})[0], 403)
@@ -578,10 +593,6 @@ class WebPanel(Base):
         self.assertEqual(list(core.load_jobs()), ["hello"])
 
     def test_editing_when_allowed(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.cfg["allow_edit"] = True
-        self.start()
         self.login()
         GITHUB.publish("owner/app", "v1", {"main.py": "1"})
         status, body, _ = self.call("POST", "/api/jobs", {
@@ -607,8 +618,90 @@ class WebPanel(Base):
         self.assertEqual(self.call("PUT", "/api/jobs/app", {"restart_delay": "x"})[0], 400)
         status, body, _ = self.call("POST", "/api/jobs", {"name": "bad name", "script": str(self.script)})
         self.assertEqual(status, 400)
-        self.assertEqual(self.call("DELETE", "/api/jobs/app")[0], 200)
+        self.assertEqual(self.call("POST", "/api/jobs/app/rename", {"new_name": "kiosk"})[1]["message"],
+                         "Renamed app to kiosk")
+        self.assertEqual(releases.installed_tag(core.get_job("kiosk")), "v1")  # release moved along
+        self.assertEqual(self.call("POST", "/api/jobs/kiosk/rename", {"new_name": "bad name"})[0], 400)
+        self.assertEqual(self.call("DELETE", "/api/jobs/kiosk")[0], 200)
         self.assertEqual(core.load_jobs(), {})
+
+    def test_settings_from_the_panel(self):
+        self.login()
+        core.add_job(self.local_job())
+        view = self.call("GET", "/api/settings")[1]
+        self.assertEqual((view["can_edit"], view["update_interval_min"], view["github_token_set"],
+                          view["lan_only"], view["port"]), (True, 30, False, True, 0))
+        self.assertNotIn("password", json.dumps(view).lower())
+
+        status, body, _ = self.call("PUT", "/api/settings", {
+            "update_interval_min": 10, "github_token": "ghp_abc", "lan_only": False})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(core.update_interval(), 10)
+        self.assertIn("OnUnitActiveSec=10min",
+                      (core.SYSTEMD_USER_DIR / "ubuntu-auto-launcher-updater.timer").read_text())
+        self.assertEqual(releases.get_token(), "ghp_abc")
+        self.assertFalse(web.load_config()["lan_only"])
+        view = self.call("GET", "/api/settings")[1]
+        self.assertTrue(view["github_token_set"])
+        self.assertNotIn("ghp_abc", json.dumps(view))  # the token is never sent back
+        self.call("PUT", "/api/settings", {"github_token_clear": True})
+        self.assertEqual(releases.get_token(), "")
+
+        for bad in ({"update_interval_min": 1}, {"port": 80}, {"port": "x"}, {"port": GITHUB.port}):
+            self.assertEqual(self.call("PUT", "/api/settings", bad)[0], 400, bad)
+
+        # start-on-boot of the panel itself
+        web.enable_service(on_boot=True)
+        self.call("PUT", "/api/settings", {"on_boot": False})
+        self.assertFalse(web.service_on_boot())
+        self.call("PUT", "/api/settings", {"on_boot": True})
+        self.assertTrue(web.service_on_boot())
+
+        # password: needs the current one; this device stays signed in
+        status, body, _ = self.call("POST", "/api/settings/password", {"current": "nope", "new": "brand new pw"})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.call("POST", "/api/settings/password",
+                                   {"current": "correct horse", "new": "short"})[0], 400)
+        old_cookie = self.cookie
+        status, body, resp = self.call("POST", "/api/settings/password",
+                                       {"current": "correct horse", "new": "brand new pw"})
+        self.assertEqual(status, 200)
+        self.cookie = resp.getheader("Set-Cookie").split(";")[0]
+        self.assertEqual(self.call("GET", "/api/jobs")[0], 200)
+        self.assertEqual(self.call("GET", "/api/jobs", headers={"Cookie": old_cookie}, cookie=False)[0], 401)
+        self.assertTrue(web.check_password(web.load_config(), "brand new pw"))
+
+        # locking is one-way from the panel
+        self.call("PUT", "/api/settings", {"allow_edit": False})
+        self.assertFalse(web.load_config()["allow_edit"])
+        self.assertEqual(self.call("PUT", "/api/settings", {"allow_edit": True})[0], 403)
+
+    def test_changing_the_port_restarts_the_panel(self):
+        self.login()
+        free = web.free_port(dict(self.cfg, port=18000), 18000)
+        restarted = threading.Event()
+        self.server.restart_soon = restarted.set
+        status, body, _ = self.call("PUT", "/api/settings", {"port": free})
+        self.assertEqual((status, body["restarting"], body["port"]), (200, True, free))
+        self.assertTrue(restarted.is_set())
+        self.assertEqual(web.load_config()["port"], free)
+
+    def test_config_from_1_1_0_gets_the_new_default(self):
+        cfg = dict(self.cfg, allow_edit=False)
+        del cfg["config_version"]
+        web.save_config(cfg)
+        self.assertTrue(web.load_config()["allow_edit"])
+        web.save_config(dict(web.load_config(), allow_edit=False))  # a deliberate choice now
+        self.assertFalse(web.load_config()["allow_edit"])
+        (core.SYSTEMD_USER_DIR).mkdir(parents=True, exist_ok=True)
+        (core.SYSTEMD_USER_DIR / core.WEB_UNIT).write_text("old")
+        settings = core.load_settings()
+        settings["schema"] = 2
+        core.save_settings(settings)
+        self.assertIn("LAN panel was restarted", " ".join(core.migrate()))
+        self.assertEqual(self.sd.count("try-restart", core.WEB_UNIT), 1)
+        self.assertIn("web run", (core.SYSTEMD_USER_DIR / core.WEB_UNIT).read_text())
+        self.assertEqual(core.migrate(), [])
 
     def test_start_on_boot_settings(self):
         # the panel itself
@@ -619,10 +712,6 @@ class WebPanel(Base):
         self.assertFalse(web.service_on_boot())
         self.assertIn(core.WEB_UNIT, self.sd.active)  # still running now
         # jobs: toggle from the panel, and choose when adding
-        self.server.shutdown()
-        self.server.server_close()
-        self.cfg["allow_edit"] = True
-        self.start()
         self.login()
         self.call("POST", "/api/jobs", {"name": "a", "script": str(self.script)})
         self.call("POST", "/api/jobs", {"name": "b", "script": str(self.script), "enable": False})
@@ -635,6 +724,21 @@ class WebPanel(Base):
         self.assertEqual([j["status"]["enabled"] for j in body["jobs"]], [False, True])
         # the release updater timer is installed for boot as well
         self.assertIn("ubuntu-auto-launcher-updater.timer", self.sd.enabled)
+
+    def test_port_taken_by_another_program_is_detected(self):
+        self.assertEqual(web.port_owner(dict(self.cfg, port=self.port)), "ours")
+        self.assertEqual(web.port_owner(dict(self.cfg, port=GITHUB.port)), "other")
+        self.assertEqual(web.port_owner(dict(self.cfg, port=1)), "free")
+        from autolauncher import cli
+        web.save_config(dict(self.cfg, port=GITHUB.port))
+        err, real = io.StringIO(), sys.stderr
+        sys.stderr = err
+        try:
+            self.assertEqual(cli.main(["web", "enable"]), 1)
+        finally:
+            sys.stderr = real
+        self.assertIn("already used by another program", err.getvalue())
+        self.assertNotIn(core.WEB_UNIT, self.sd.enabled)
 
     def test_only_local_network_clients(self):
         class H(web.Handler):

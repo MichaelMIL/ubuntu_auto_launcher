@@ -103,30 +103,40 @@ autolaunch web enable            # start the panel now and on every boot
 ```
 
 This prints the addresses to open (e.g. `http://192.168.1.50:8765`) and a
-generated password — shown once. From the panel you can see what is running or
-crashed, start / stop / restart jobs, turn start-on-boot on and off, read live
-logs, and check for, install or roll back GitHub releases.
+generated password — shown once. From the panel you can:
+
+- see what is running or crashed, start / stop / restart jobs, read live logs,
+- turn start-on-boot on and off per job,
+- check for, install or roll back GitHub releases,
+- add, edit, rename and remove jobs (every option the CLI has),
+- open **Settings** to change the release-check interval, the GitHub token, the
+  panel's port, whether it starts on boot, and the panel password.
 
 ```bash
 autolaunch web status            # addresses, whether it is running
 autolaunch web password          # set a new password (signs every device out)
 autolaunch web enable --port 9000
 autolaunch web enable --no-boot      # run it now, but don't start it on boot
-autolaunch web enable --allow-edit   # also add / edit / remove jobs from the panel
+autolaunch web enable --no-allow-edit   # panel may only start/stop/update, not change anything
 autolaunch web disable
 ```
 
 Things to know:
 
-- **Adding and editing jobs from the panel is off by default.** Whoever can do
-  that can run any command as your user, so only turn on `--allow-edit` on a
-  network you trust.
+- **Anyone with the panel password can run any command as your user**, because
+  they can add a job. Keep the password to yourself. To make the panel
+  control-only (start / stop / update, no adding, editing or settings), run
+  `autolaunch web enable --no-allow-edit`, or untick it in Settings — it can
+  then only be switched back on from the machine.
 - The panel speaks plain HTTP: fine on your home network, not something to
   expose to the internet or use on public wifi. It refuses devices outside
   private address ranges; if you reach the machine over a VPN with other
   addresses (e.g. Tailscale), use `--no-lan-only`.
 - Wrong passwords are rate-limited, and sessions last 30 days per device.
 - If the page doesn't load, the firewall is the usual cause: `sudo ufw allow 8765/tcp`.
+- If the page shows something that isn't AutoLaunch, another program already
+  uses that port — `autolaunch web status` says so; move the panel with
+  `autolaunch web enable --port 8770`.
 
 ## GUI
 

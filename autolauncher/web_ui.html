@@ -125,7 +125,7 @@ legend { padding: 0 6px; font-weight: 600; }
     <h1>Scripts on <b id="host">this machine</b></h1>
     <p id="summary">&nbsp;</p>
   </div>
-  <button id="signout" hidden>Sign out</button>
+  <button id="settingsbtn" hidden>Settings</button>
 </div></header>
 
 <section id="login" hidden>
@@ -158,6 +158,13 @@ legend { padding: 0 6px; font-weight: 600; }
   <div class="dlg-head"><h2 id="edittitle"></h2><button class="quiet" id="editcancel" type="button">Cancel</button></div>
   <div class="dlg-body"><form class="fields" id="editform"></form></div>
   <div class="dlg-foot"><div class="formerr" id="editerr" role="alert" style="flex:1"></div><button class="primary" id="editsave"></button></div>
+</div></dialog>
+
+<dialog id="setdlg"><div class="dlg">
+  <div class="dlg-head"><h2>Settings</h2><button class="quiet" id="setclose" type="button">Close</button></div>
+  <div class="dlg-body"><form class="fields" id="setform"></form></div>
+  <div class="dlg-foot"><div class="formerr" id="seterr" role="alert" style="flex:1"></div>
+    <button id="signout" type="button">Sign out</button><button class="primary" id="setsave">Save settings</button></div>
 </div></dialog>
 
 <dialog id="confirmdlg"><div class="dlg">
@@ -208,7 +215,8 @@ function toast(msg, bad) {
 
 function showLogin() {
   clearInterval(timer); timer = null;
-  $("app").hidden = true; $("signout").hidden = true; $("login").hidden = false;
+  $("app").hidden = true; $("settingsbtn").hidden = true; $("login").hidden = false;
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
   $("summary").textContent = "Sign in to control them.";
   $("pw").focus();
 }
@@ -343,7 +351,7 @@ function render() {
 async function refresh() {
   try {
     data = await api("GET", "jobs");
-    $("login").hidden = true; $("app").hidden = false; $("signout").hidden = false;
+    $("login").hidden = true; $("app").hidden = false; $("settingsbtn").hidden = false;
     render();
     if (!timer) timer = setInterval(() => { if (!document.hidden) refresh(); }, 4000);
   } catch (e) {
@@ -417,7 +425,7 @@ function openEdit(job) {
   const env = Object.entries(c.env || {}).map(([k, v]) => k + "=" + v).join("\n");
   const num = { type: "number", min: "0", inputmode: "numeric" };
   $("editform").replaceChildren(...[
-    job ? null : field("Name", "name", "", "Letters, digits, - and _", { required: true }),
+    field("Name", "name", job ? job.name : "", "Letters, digits, - and _", { required: true }),
     h("fieldset", null, h("legend", null, "Where the code comes from"),
       field("GitHub repository", "repo", c.repo, "owner/name — leave empty to run a file that is already on the machine"),
       field("Script", "script", c.script, "A path on the machine, or a path inside the release when a repository is set", { required: true }),
@@ -467,9 +475,13 @@ $("editsave").onclick = async () => {
   const save = $("editsave"), label = save.textContent;
   save.disabled = true; save.textContent = body.repo ? "Downloading…" : "Saving…"; $("editerr").textContent = "";
   try {
-    const res = editing
+    let res = editing
       ? await api("PUT", "jobs/" + encodeURIComponent(editing.name), body)
       : await api("POST", "jobs", body);
+    if (editing && body.name !== editing.name) {
+      res = await api("POST", "jobs/" + encodeURIComponent(editing.name) + "/rename", { new_name: body.name });
+      if (open.delete(editing.name)) open.add(body.name);
+    }
     $("editdlg").close();
     toast((res.warnings && res.warnings.length ? res.warnings.join("\n") + "\n" : "") + res.message, !!(res.warnings && res.warnings.length));
     if (!editing) open.add(body.name);
@@ -486,6 +498,87 @@ $("loginform").onsubmit = async ev => {
   catch (e) { $("loginerr").textContent = e.message; }
 };
 $("signout").onclick = async () => { try { await api("POST", "logout"); } catch (e) {} data = null; showLogin(); };
+
+// ---- settings ----
+let settings = null;
+function info(label, value) {
+  return h("div", { class: "fact" }, h("div", null, label, h("small", null, value)));
+}
+async function openSettings() {
+  $("seterr").textContent = "";
+  try { settings = await api("GET", "settings"); } catch (e) { toast(e.message, true); return; }
+  const s = settings, ro = !s.can_edit, num = { type: "number", inputmode: "numeric", disabled: ro };
+  const boot = s.boot.before_login === false
+    ? "Jobs only start after someone logs in. To start them at power-on, run on the machine: " + s.boot.fix
+    : s.boot.before_login ? "Jobs start at power-on, before anyone logs in." : "Could not check whether jobs start before login.";
+  $("setform").replaceChildren(...[
+    ro ? h("p", { class: "notice" }, "Changing jobs and settings from the panel is turned off. Turn it on, on the machine, with: ",
+      h("code", null, "autolaunch web enable --allow-edit")) : null,
+    h("fieldset", null, h("legend", null, "GitHub releases"),
+      field("Minutes between checks for new releases", "update_interval_min", s.update_interval_min, "At least 5", Object.assign({ min: "5" }, num)),
+      field("GitHub token", "github_token", "", s.github_token_set
+        ? "A token is saved. Type a new one to replace it."
+        : "Only needed for private repositories or very frequent checks.",
+        { type: "password", autocomplete: "off", disabled: ro, placeholder: s.github_token_set ? "saved" : "none" }),
+      s.github_token_set ? check("Remove the saved token", "github_token_clear", false) : null),
+    h("fieldset", null, h("legend", null, "This panel"),
+      field("Port", "port", s.port, "The page moves to the new port right after saving", Object.assign({ min: "1024", max: "65535" }, num)),
+      check("Start the panel when the machine boots", "on_boot", s.on_boot),
+      check("Only answer devices on the local network", "lan_only", s.lan_only),
+      check("Allow changing jobs and settings from the panel", "allow_edit", s.can_edit),
+      h("small", { style: "color:var(--muted)" }, "Once turned off here, it can only be turned back on from the machine itself.")),
+    h("fieldset", null, h("legend", null, "Password"),
+      field("Current password", "pw_current", "", null, { type: "password", autocomplete: "current-password", disabled: ro }),
+      field("New password", "pw_new", "", "At least 8 characters. Leave both empty to keep the current one.",
+        { type: "password", autocomplete: "new-password", disabled: ro })),
+    h("fieldset", null, h("legend", null, "About " + s.host),
+      info("Starting on boot", boot),
+      info("Addresses of this panel", s.urls.join("   ")),
+      info("Configuration folder", s.config_dir),
+      info("AutoLaunch version", s.version)),
+  ].filter(Boolean));
+  if (ro) for (const el of $("setform").elements) el.disabled = true;
+  $("setsave").hidden = ro;
+  $("setdlg").showModal();
+}
+$("settingsbtn").onclick = openSettings;
+$("setclose").onclick = () => $("setdlg").close();
+$("setsave").onclick = async () => {
+  const f = $("setform"), s = settings;
+  if (!f.reportValidity()) return;
+  const v = n => f.elements[n], body = {};
+  if (Number(v("update_interval_min").value) !== s.update_interval_min) body.update_interval_min = Number(v("update_interval_min").value);
+  if (v("github_token").value.trim()) body.github_token = v("github_token").value.trim();
+  if (v("github_token_clear") && v("github_token_clear").checked) body.github_token_clear = true;
+  if (Number(v("port").value) !== s.port) body.port = Number(v("port").value);
+  if (v("on_boot").checked !== s.on_boot) body.on_boot = v("on_boot").checked;
+  if (v("lan_only").checked !== s.lan_only) body.lan_only = v("lan_only").checked;
+  const lock = !v("allow_edit").checked, cur = v("pw_current").value, neu = v("pw_new").value;
+  if (!!cur !== !!neu) { $("seterr").textContent = "Fill in both the current and the new password."; return; }
+  if (lock && !await confirmBox("Turn off changing jobs and settings from the panel? You can still start, stop and update jobs here, but turning this back on needs a command on " + s.host + " itself.", "Turn off")) return;
+  const save = $("setsave");
+  save.disabled = true; $("seterr").textContent = "";
+  try {
+    const msgs = [];
+    if (cur) msgs.push((await api("POST", "settings/password", { current: cur, new: neu })).message);
+    if (lock) body.allow_edit = false;
+    if (Object.keys(body).length) {
+      const res = await api("PUT", "settings", body);
+      msgs.push(res.message);
+      if (res.restarting) {
+        $("setdlg").close();
+        toast("Moving to port " + res.port + "…");
+        setTimeout(() => { location.href = location.protocol + "//" + location.hostname + ":" + res.port + "/"; }, 2500);
+        save.disabled = false;
+        return;
+      }
+    }
+    $("setdlg").close();
+    toast(msgs.join("\n") || "Nothing changed");
+    refresh();
+  } catch (e) { $("seterr").textContent = e.message; }
+  save.disabled = false;
+};
 document.addEventListener("visibilitychange", () => { if (!document.hidden && timer) refresh(); });
 refresh();
 </script>

@@ -340,8 +340,22 @@ def cmd_web(args: argparse.Namespace) -> None:
         if not cfg.get("password_hash"):
             new_password = web.generate_password()
             web.set_password(cfg, new_password)
+        if web.port_owner(cfg) == "other":
+            raise JobError(
+                f"Port {cfg['port']} is already used by another program on this machine, so the "
+                "panel cannot use it.\n"
+                f"Pick a free one:  autolaunch web enable --port {web.free_port(cfg, cfg['port'] + 1)}\n"
+                f"See what holds it: ss -ltnp | grep :{cfg['port']}")
         web.save_config(cfg)
         warning = web.enable_service(on_boot=cfg["on_boot"])
+        for _ in range(20):  # give systemd a moment, then make sure it really answers
+            if web.port_owner(cfg) == "ours":
+                break
+            time.sleep(0.25)
+        else:
+            raise JobError(
+                "The panel was enabled but is not answering. Look at why with:\n"
+                f"  journalctl --user -u {core.WEB_UNIT} -n 20 --no-pager")
         print(f"LAN control panel is on (port {cfg['port']}) and "
               + ("starts on every boot." if cfg["on_boot"]
                  else "does NOT start on boot (change with: autolaunch web enable --boot)."))
@@ -349,9 +363,10 @@ def cmd_web(args: argparse.Namespace) -> None:
         if new_password:
             print(f"\nPassword: {new_password}")
             print("It is not shown again. Change it with: autolaunch web password")
-        print("\nJobs can be " + ("added, edited and removed" if cfg["allow_edit"]
-              else "started, stopped and updated, but not added or edited") + " from the panel"
-              + ("." if cfg["allow_edit"] else " (allow with --allow-edit)."))
+        print("\nJobs can be " + ("added, edited and removed, and settings changed,"
+              if cfg["allow_edit"] else "started, stopped and updated, but not added or edited")
+              + " from the panel" + (" (restrict with --no-allow-edit)." if cfg["allow_edit"]
+                                     else " (allow with --allow-edit)."))
         print(f"If a firewall is active: sudo ufw allow {cfg['port']}/tcp")
         if warning:
             print(f"WARNING: {warning}", file=sys.stderr)
@@ -383,13 +398,18 @@ def cmd_web(args: argparse.Namespace) -> None:
     if not installed:
         print("LAN control panel is off. Turn it on with: autolaunch web enable")
         return
-    print(f"LAN control panel: {'running' if web.service_active() else 'NOT running'} "
+    owner = web.port_owner(cfg)
+    print(f"LAN control panel: {'running' if owner == 'ours' else 'NOT running'} "
           f"(port {cfg['port']}, bind {cfg['bind']})")
+    if owner == "other":
+        print(f"  Another program is using port {cfg['port']} — that is what a browser reaches.\n"
+              f"  Move the panel: autolaunch web enable --port {web.free_port(cfg, cfg['port'] + 1)}")
     on_boot = web.service_on_boot()
     print(f"Starts on boot:                 {'yes' if on_boot else 'no (autolaunch web enable --boot)'}")
     if on_boot and core.linger_enabled() is False:
         print(f"  ...but only after you log in. Fix: {core.linger_fix_command()}")
-    print(f"Add/edit/remove from the panel: {'allowed' if cfg['allow_edit'] else 'not allowed'}")
+    print(f"Add/edit/remove from the panel: "
+          + ("allowed" if cfg["allow_edit"] else "not allowed (autolaunch web enable --allow-edit)"))
     print(f"Only local-network devices:     {'yes' if cfg['lan_only'] else 'no'}")
     _print_urls(cfg)
 
@@ -510,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--port", type=int, help="TCP port (default 8765)")
     web.add_argument("--bind", metavar="ADDR", help="address to listen on (default 0.0.0.0 = all)")
     web.add_argument("--allow-edit", action=argparse.BooleanOptionalAction, default=None,
-                     help="let the panel add, edit and remove jobs (off by default)")
+                     help="let the panel add/edit/remove jobs and change settings (on by default)")
     web.add_argument("--lan-only", action=argparse.BooleanOptionalAction, default=None,
                      help="refuse devices outside private networks (on by default)")
     web.add_argument("--boot", action=argparse.BooleanOptionalAction, default=None,
