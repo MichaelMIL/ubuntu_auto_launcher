@@ -53,6 +53,7 @@ autolaunch edit myapp --wait-for-network on --restart off
 autolaunch rename myapp newname # keep settings, log and running state
 autolaunch disable myapp        # keep the job, don't run on boot
 autolaunch remove myapp         # stop + delete
+autolaunch ports                # every port in use on this machine, and by which job
 autolaunch gui                  # open the GUI
 ```
 
@@ -109,6 +110,8 @@ generated password — shown once. From the panel you can:
 - turn start-on-boot on and off per job,
 - check for, install or roll back GitHub releases,
 - add, edit, rename and remove jobs (every option the CLI has),
+- see which network ports each job uses (tap one to open it) and, in Settings,
+  every port in use on the machine,
 - open **Settings** to change the release-check interval, the GitHub token, the
   panel's port, whether it starts on boot, and the panel password.
 

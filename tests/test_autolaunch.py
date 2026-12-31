@@ -124,7 +124,7 @@ GITHUB = FakeGitHub()
 os.environ["AUTOLAUNCH_GITHUB_API"] = GITHUB.base
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from autolauncher import core, releases, web  # noqa: E402
+from autolauncher import core, ports, releases, web  # noqa: E402
 from autolauncher.core import Job, JobError  # noqa: E402
 
 
@@ -457,6 +457,78 @@ class Releases(Base):
             core.add_job(self.release_job())
         self.assertFalse((core.RELEASES_DIR / "evil.py").exists())
         self.assertFalse((core.DATA_DIR / "evil.py").exists())
+
+
+class Ports(Base):
+    def setUp(self):
+        super().setUp()
+        self.tcp = __import__("socket").socket()
+        self.tcp.bind(("127.0.0.1", 0))
+        self.tcp.listen()
+        self.udp = __import__("socket").socket(type=__import__("socket").SOCK_DGRAM)
+        self.udp.bind(("0.0.0.0", 0))
+        self.idle = __import__("socket").socket()
+        self.idle.bind(("127.0.0.1", 0))  # bound but not listening
+        self._job_of = ports._job_of
+
+    def tearDown(self):
+        for sock in (self.tcp, self.udp, self.idle):
+            sock.close()
+        ports._job_of = self._job_of
+        super().tearDown()
+
+    def test_listening_ports_are_found_with_their_process(self):
+        found = {(e["proto"], e["port"]): e for e in ports.listening(0)}
+        tcp = found[("tcp", self.tcp.getsockname()[1])]
+        self.assertEqual((tcp["pid"], tcp["scope"], tcp["job"]), (os.getpid(), "local", ""))
+        self.assertTrue(tcp["process"])
+        self.assertEqual(found[("udp", self.udp.getsockname()[1])]["scope"], "network")
+        self.assertNotIn(("tcp", self.idle.getsockname()[1]), found)
+        self.assertEqual([e["port"] for e in ports.listening(0)], sorted(e["port"] for e in found.values()))
+
+    def test_address_decoding(self):
+        self.assertEqual(ports._address("0100007F"), "127.0.0.1")
+        self.assertEqual(ports._address("00000000000000000000000001000000"), "::1")
+        self.assertEqual([ports._scope(a) for a in ("0.0.0.0", "::", "127.0.0.53", "::1",
+                                                    "::ffff:127.0.0.1", "192.168.1.5")],
+                         ["network", "network", "local", "local", "local", "network"])
+
+    def test_ports_are_matched_to_jobs_by_cgroup(self):
+        cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/autolaunch-my_bot-2.service\n"
+        self.assertEqual(ports._JOB_RE.search(cgroup).group(1), "my_bot-2")
+        ports._job_of = lambda pid: "hello" if pid == os.getpid() else ""
+        used = ports.by_job(ports.listening(0))
+        self.assertIn({"proto": "tcp", "port": self.tcp.getsockname()[1], "scope": "local"}, used["hello"])
+        self.assertIn(f"{self.tcp.getsockname()[1]} (this machine only)", ports.describe(used["hello"]))
+        self.assertIn(f"{self.udp.getsockname()[1]}/udp", ports.describe(used["hello"]))
+
+    def test_panel_shows_ports(self):
+        core.add_job(self.local_job())
+        ports._job_of = lambda pid: "hello" if pid == os.getpid() else ""
+        ports.listening(0)
+        cfg = web.load_config()
+        cfg.update(port=0, bind="127.0.0.1")
+        web.set_password(cfg, "correct horse")
+        server = web.Server(cfg, quiet=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+            hdr = {"Cookie": f"{web.COOKIE}={web.make_session(cfg)}"}
+            conn.request("GET", "/api/jobs", headers=hdr)
+            job = json.loads(conn.getresponse().read())["jobs"][0]
+            self.assertIn(self.tcp.getsockname()[1], [p["port"] for p in job["ports"]])
+            conn.request("GET", "/api/ports", headers=hdr)
+            listed = json.loads(conn.getresponse().read())["ports"]
+            mine = [e for e in listed if e["port"] == self.tcp.getsockname()[1]][0]
+            self.assertEqual(mine["job"], "hello")
+            conn.request("GET", "/api/ports")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 401)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class WebPanel(Base):

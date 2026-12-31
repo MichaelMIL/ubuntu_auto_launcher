@@ -187,6 +187,10 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"Wait net:   {'yes, %ss timeout' % job.network_timeout if job.wait_for_network else 'no'}")
     if job.start_delay:
         print(f"Delay:      {job.start_delay}s after boot")
+    from . import ports
+    used = ports.by_job().get(job.name)
+    if used:
+        print(f"Ports:      {ports.describe(used)}")
     print(f"Log file:   {job.log_path if job.log_to_file else '(disabled — journald only)'}")
     if job.env:
         print(f"Env:        {' '.join(f'{k}={v}' for k, v in job.env.items())}")
@@ -218,6 +222,32 @@ def cmd_logs(args: argparse.Namespace) -> None:
         print("(no output yet — try --journal to see systemd start/stop events)")
     for line in lines:
         print(line)
+
+
+def cmd_ports(args: argparse.Namespace) -> None:
+    from . import ports
+    entries = ports.listening(0)
+    if args.jobs:
+        entries = [e for e in entries if e["job"] and not e["job"].startswith("(")]
+    if not entries:
+        print("No job is using a port." if args.jobs else "No ports are in use.")
+        return
+    rows = []
+    for e in entries:
+        if e["job"]:
+            who = e["job"] if e["job"].startswith("(") else f"job {e['job']}"
+        elif e["process"]:
+            who = e["command"] if e["command"] else e["process"]
+        else:
+            who = f"(a program run by {e['user']})"
+        rows.append((str(e["port"]), e["proto"],
+                     "this machine only" if e["scope"] == "local" else "network", who[:70]))
+    headers = ("PORT", "PROTO", "REACHABLE FROM", "USED BY")
+    widths = [max(len(headers[i]), *(len(r[i]) for r in rows)) for i in range(len(headers))]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers).rstrip())
+    for row in rows:
+        print(fmt.format(*row).rstrip())
 
 
 def cmd_apply(args: argparse.Namespace) -> None:
@@ -537,6 +567,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="start the panel on every boot (on by default)")
     web.add_argument("--generate", action="store_true", help="with 'password': generate a random one")
     web.set_defaults(func=cmd_web)
+
+    prt = sub.add_parser("ports", help="show the network ports in use on this machine, and by which job")
+    prt.add_argument("--jobs", action="store_true", help="only ports used by AutoLaunch jobs")
+    prt.set_defaults(func=cmd_ports)
 
     sub.add_parser("list", help="list all jobs and their status").set_defaults(func=cmd_list)
     sub.add_parser("apply", help="regenerate all systemd unit files from the config").set_defaults(func=cmd_apply)

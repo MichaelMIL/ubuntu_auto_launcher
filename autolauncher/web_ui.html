@@ -67,6 +67,13 @@ main { padding: 16px 12px 80px; }
 .fact { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 32px; }
 .fact > div { min-width: 0; overflow-wrap: anywhere; }
 .fact small { display: block; color: var(--muted); }
+.job-ports { margin: -6px 14px 12px; color: var(--muted); font-size: .92rem; overflow-wrap: anywhere; }
+.job-ports a, table.ports a { color: var(--accent); font-weight: 600; text-underline-offset: 3px; }
+table.ports { width: 100%; border-collapse: collapse; font-size: .95rem; }
+table.ports th { text-align: left; font-weight: 500; color: var(--muted); padding: 0 8px 6px 0; }
+table.ports td { padding: 7px 8px 7px 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+table.ports td:first-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.ports small { display: block; color: var(--muted); }
 .fact .err { color: var(--bad); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; }
 .switch { position: relative; width: 52px; height: 32px; flex-shrink: 0; border-radius: 16px; min-height: 0; padding: 0; background: var(--idle); border: 0; }
@@ -270,6 +277,28 @@ function toggle(label, on, job, onAction, offAction) {
     on: { click: () => act(job, on ? offAction : onAction, label) } });
 }
 
+// A port as text; TCP ports other devices can reach become a link to open them.
+function portLabel(p) {
+  const text = p.port + (p.proto === "tcp" ? "" : "/" + p.proto);
+  if (p.scope === "local") return text + " (this machine only)";
+  if (p.proto !== "tcp") return text;
+  return h("a", { href: "http://" + location.hostname + ":" + p.port + "/", target: "_blank", rel: "noopener noreferrer" }, text);
+}
+
+function portsTable(list) {
+  if (!list.length) return h("p", null, "No ports are in use.");
+  const who = p => p.job && p.job[0] !== "(" ? [h("strong", null, p.job), h("small", null, "AutoLaunch job")]
+    : p.job ? ["This panel"]
+    : p.process ? [p.process, p.command && p.command !== p.process ? h("small", null, p.command) : null]
+    : ["A program run by " + p.user, h("small", null, "Not visible to your user — on the machine: sudo ss -ltnp")];
+  return h("table", { class: "ports" },
+    h("thead", null, h("tr", null, h("th", null, "Port"), h("th", null, "Used by"), h("th", null, "Reachable from"))),
+    h("tbody", null, list.map(p => h("tr", null,
+      h("td", null, p.scope === "local" ? p.port + (p.proto === "tcp" ? "" : "/" + p.proto) : portLabel(p)),
+      h("td", null, who(p)),
+      h("td", null, p.scope === "local" ? "This machine only" : "Your network")))));
+}
+
 function jobRow(job) {
   const s = job.status, running = s.active === "active" || s.active === "activating" || s.active === "deactivating";
   const expanded = open.has(job.name);
@@ -282,6 +311,11 @@ function jobRow(job) {
         running ? btn("Stop", job, "stop") : btn("Start", job, "start", "primary"),
         running ? btn("Restart", job, "restart") : null,
         h("button", { on: { click: () => openLogs(job) } }, "Log"))));
+  if (job.ports && job.ports.length) {
+    const line = h("div", { class: "job-ports" }, job.ports.length === 1 ? "Uses port " : "Uses ports ");
+    job.ports.forEach((p, i) => line.append(i ? ", " : "", portLabel(p)));
+    el.append(line);
+  }
   if (!expanded) return el;
 
   const more = h("div", { class: "job-more" });
@@ -531,6 +565,7 @@ async function openSettings() {
       field("Current password", "pw_current", "", null, { type: "password", autocomplete: "current-password", disabled: ro }),
       field("New password", "pw_new", "", "At least 8 characters. Leave both empty to keep the current one.",
         { type: "password", autocomplete: "new-password", disabled: ro })),
+    h("fieldset", null, h("legend", null, "Ports in use on " + s.host), h("div", { id: "portsbox" }, "Loading…")),
     h("fieldset", null, h("legend", null, "About " + s.host),
       info("Starting on boot", boot),
       info("Addresses of this panel", s.urls.join("   ")),
@@ -540,6 +575,8 @@ async function openSettings() {
   if (ro) for (const el of $("setform").elements) el.disabled = true;
   $("setsave").hidden = ro;
   $("setdlg").showModal();
+  api("GET", "ports").then(r => $("portsbox").replaceChildren(portsTable(r.ports)),
+                          e => { $("portsbox").textContent = e.message; });
 }
 $("settingsbtn").onclick = openSettings;
 $("setclose").onclick = () => $("setdlg").close();
